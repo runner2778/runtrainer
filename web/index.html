@@ -9,7 +9,7 @@
   <script defer src="vendor/echarts.min.js"></script>
   <script type="module" src="js/main.js"></script>
 </head>
-<body x-data="{}" :data-theme="$store.app.effectiveTheme"
+<body x-data="{}"
       @toast.window="$store.app.showToast($event.detail.text)"
       @theme-changed.window="$store.app.setTheme($event.detail.theme)">
   <aside class="sidebar">

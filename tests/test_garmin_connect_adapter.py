@@ -110,3 +110,30 @@ def test_fetch_daily_health_all_failed_raises():
     a._client = FlakyClient({"2026-09-01", "2026-09-02"})
     with pytest.raises(AdapterError):
         a.fetch_daily_health(date(2026, 9, 1), date(2026, 9, 2))
+
+
+def test_login_reuses_tokenstore():
+    """每轮同步都重新密码登录会触发佳明风控锁号 → login 必须带上 tokenstore。"""
+    a = GarminConnectAdapter.__new__(GarminConnectAdapter)
+    a._tokenstore = "C:/tokens/acc.json"
+    seen = {}
+
+    class Client:
+        def login(self, tokenstore=None):
+            seen["tokenstore"] = tokenstore
+
+    a._client = Client()
+    a.login()
+    assert seen["tokenstore"] == "C:/tokens/acc.json"
+
+
+def test_default_tokenstore_isolated_per_account(tmp_path, monkeypatch):
+    """令牌文件按账号哈希分文件：换账号不会复用旧账号的登录态。"""
+    import runtrainer.config as config
+    from runtrainer.garmin.garminconnect_adapter import _default_tokenstore
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    p1 = _default_tokenstore("a@example.com")
+    p2 = _default_tokenstore("b@example.com")
+    assert p1 != p2
+    assert str(tmp_path) in p1
+    assert p1.endswith(".json")

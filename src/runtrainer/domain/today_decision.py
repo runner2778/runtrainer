@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
+import statistics
 
 from runtrainer.domain import stimulus
 
@@ -84,8 +85,12 @@ def _baseline(health_rows: list[dict], baseline: dict | None) -> dict:
     out = {}
     if len(rhrs) >= 5:
         out["rhr"] = sorted(rhrs)[len(rhrs) // 2]
+        if len(rhrs) >= 7:
+            out["rhr_sd"] = round(statistics.pstdev(rhrs), 1)
     if len(hrvs) >= 5:
         out["hrv"] = sorted(hrvs)[len(hrvs) // 2]
+        if len(hrvs) >= 7:
+            out["hrv_sd"] = round(statistics.pstdev(hrvs), 1)
     return out
 
 
@@ -137,15 +142,24 @@ def decide(today_workout: dict | None, health_today: dict | None,
 
     # ---- 疲劳计分 ----
     ht = health_today or {}
+    # 个人波动幅度校准：RHR/HRV 的手表噪声因人而异，固定 ±5bpm / −15ms 对
+    # 波动大的人偏敏感、对波动小的人偏迟钝。有基线 SD 时按 1.5/1.2 倍 SD
+    # 判断，并以群体阈值作下限（不因个人 SD 小而比原先更敏感）。
+    rhr_hi = RHR_HIGH_DELTA
+    if base.get("rhr_sd"):
+        rhr_hi = max(rhr_hi, round(1.5 * float(base["rhr_sd"]), 1))
+    hrv_lo = HRV_LOW_DELTA
+    if base.get("hrv_sd"):
+        hrv_lo = max(hrv_lo, round(1.2 * float(base["hrv_sd"]), 1))
     if base.get("rhr") and ht.get("resting_hr") \
-            and ht["resting_hr"] >= base["rhr"] + RHR_HIGH_DELTA:
+            and ht["resting_hr"] >= base["rhr"] + rhr_hi:
         flag("静息心率偏高",
-             f"今日 RHR {ht['resting_hr']:.0f} ≥ 基线 {base['rhr']:.0f}+{RHR_HIGH_DELTA:.0f}"
+             f"今日 RHR {ht['resting_hr']:.0f} ≥ 基线 {base['rhr']:.0f}+{rhr_hi:.0f}"
              "（实测：前夜 RHR 偏高时次日同配速心率 +3.6 bpm）", 2)
     if base.get("hrv") and ht.get("hrv_avg_ms") \
-            and ht["hrv_avg_ms"] <= base["hrv"] - HRV_LOW_DELTA:
+            and ht["hrv_avg_ms"] <= base["hrv"] - hrv_lo:
         flag("HRV 偏低",
-             f"今日 HRV {ht['hrv_avg_ms']:.0f} ≤ 基线 {base['hrv']:.0f}−{HRV_LOW_DELTA:.0f}"
+             f"今日 HRV {ht['hrv_avg_ms']:.0f} ≤ 基线 {base['hrv']:.0f}−{hrv_lo:.0f}"
              "（实测：HRV 偏低时次日同配速心率 +1.9 bpm）", 1)
     sleep_h = (ht.get("sleep_duration_s") or 0) / 3600
     if sleep_h and sleep_h <= SLEEP_HARD_H:
@@ -153,8 +167,10 @@ def decide(today_workout: dict | None, health_today: dict | None,
     elif sleep_h and sleep_h <= SLEEP_CAUTION_H:
         flag("睡眠偏少", f"昨夜睡眠 {sleep_h:.1f}h（≤{SLEEP_CAUTION_H}h，仅提示）", 0)
 
-    acwr = recent.get("acwr")
-    if isinstance(acwr, dict):  # load_metrics.acwr 返回 {ratio, acute_km, chronic_km}
+    # 优先用强度加权负荷口径（里程制把轻松跑和间歇看成同一件事）；
+    # 无心率数据的用户回退里程口径
+    acwr = recent.get("acwr_load") or recent.get("acwr")
+    if isinstance(acwr, dict):  # 两种口径都返回 {ratio, ...}
         acwr = acwr.get("ratio")
     if taper:
         signals.append({"name": "赛前减量期", "evidence":

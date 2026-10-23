@@ -4,7 +4,7 @@
 双击即开、不依赖 Python、不联网、不读数据库。
 
 内容全部来自本机真实数据：
-  - 成绩预估（VDOT / 预测成绩 / 六区配速表 / 依据列表）→ get_dashboard
+  - 成绩预估（VDOT / 预测成绩 / 五区配速表 / 依据列表）→ get_dashboard
   - 环境折算（坡度/跑步机）真实活动对照 → evidence.env_adjusted_pace
   - 课表配速漂移与样本 → plan_service.pace_sync_status
   - 主观数据周曲线 → workout_analysis.weekly_subjective
@@ -51,7 +51,7 @@ def gather_pace_sync() -> dict:
 
 
 def gather_zones() -> list[dict]:
-    """六区配速表：直接用预估卡里的 zones（与课表标注同源）。"""
+    """五区配速表：直接用预估卡里的 zones（与课表标注同源）。"""
     a = gather_dashboard().get("ability_30d") or {}
     return a.get("zones") or []
 
@@ -600,7 +600,7 @@ def render_sections(d: dict) -> str:
     </div>
   </div>
   <div class="card">
-    <h3>当前水平对应的六区配速（课表与日历都按这张表标注）</h3>
+    <h3>当前水平对应的五区配速（课表与日历都按这张表标注）</h3>
     {_table(["档", "区间", "%VDOT 带", "用途", "配速"], zrows) if zrows else '<p class="muted">暂无</p>'}
   </div>
   <div class="card">

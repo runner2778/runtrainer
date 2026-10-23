@@ -25,6 +25,24 @@ SAMPLE_REST_FACTOR = 0.90    # 快段间区域平均速度必须 ≤ 基线×此
                              # 否则是匀速跑中的正常波动，不算间歇课
 SAMPLE_REGION_MIN_S = 30.0   # 热身/冷身段最短持续（秒）
 SAMPLE_GAP_REST_S = 10.0     # 快段间无采样间隙 ≥ 此值 = 暂停休息（静止）
+SAMPLE_WORK_MIN_SHARE = 0.20  # 快段合计距离占全程的比例下限：GPS 速度毛刺拼不出间歇课
+
+# ---- 按休息段切课（两侧识别）----
+# 阈值型间歇（3×3000m、组间 70s 慢跑）的工作段本身就是中位配速，按「比基线
+# 快 12%」一个快段也找不到；但休息段仍是明显低谷，用休息段切课才能看出
+# 「3 组 + 2 段休息」。普通跑途中的两三次停顿过不了「跑段规律」校验。
+REST_DIP_FACTOR = 0.85       # 慢于速度基线 15% → 休息候选
+REST_MIN_S = 20.0            # 休息段最短持续
+REST_SPREAD = (0.5, 1.8)     # 各休息时长相对中位数的允许区间
+REP_SPREAD = (0.6, 1.6)      # 各跑段时长相对中位数的允许区间
+REP_MIN_DIST_M = 200.0       # 跑段最短距离（短于它的碎段不参与结构）
+WARMUP_PACE_FACTOR = 1.15    # 慢于跑段中位配速 15% → 热身/冷身
+BASELINE_PERCENTILE = 0.75   # 速度基线取 75 分位：长热身不把基线拖到热身配速
+# 佳明圈类型佐证：真课表才出现休息/热身/冷身圈，普通跑步只有 INTERVAL_ACTIVE
+INTERVAL_LAP_HINTS = ("INTERVAL_REST", "INTERVAL_WARMUP", "INTERVAL_COOLDOWN")
+
+# 分段规则版本：算法改动 +1，同步时用库内采样给老活动重算一次（不联网）
+STRUCTURE_VERSION = 2
 
 
 def analyze_structure(laps: list[dict] = None, duration_s=None, distance_m=None,
@@ -39,9 +57,14 @@ def analyze_structure(laps: list[dict] = None, duration_s=None, distance_m=None,
     samples: 详情采样 [{t_offset_s, hr, speed_mps, ...}]。有采样时优先用
     采样级识别（splitSummaries 圈太粗、自动暂停吞休息圈，巨段会被误判成
     间歇）；采样识别不出间歇即按连续跑处理，不再回退圈级粗分。
+    采样级先找「比基线快」的快段（经典 I/R 间歇），找不到再用休息段切课
+    （阈值型间歇的工作段不加速，只靠组间慢跑/走路辨认）。
     """
     if samples:
         segs = _structure_from_samples(samples, duration_s, distance_m)
+        if segs:
+            return segs
+        segs = _structure_from_dips(samples, laps)
         if segs:
             return segs
         return _continuous(duration_s, distance_m, laps, samples)
@@ -143,6 +166,11 @@ def _structure_from_samples(samples, duration_s, distance_m) -> list[dict] | Non
             works.append((lo, hi, seg))
     if len(works) < 2:
         return None  # 单段提速不是间歇课
+    total_dist = _seg_from_rows(rows, 0, n - 1)["distance_m"] or 0.0
+    if sum(w[2]["distance_m"] or 0 for w in works) < total_dist * SAMPLE_WORK_MIN_SHARE:
+        # 几个 GPS 速度毛刺就能凑出「两段快跑」，但合计距离只占全程 2%
+        # （实测某节 6×1000m 被识别成 recovery/work/rest/work/recovery）
+        return None
     between_spds = []
     for (a_lo, a_hi, _), (b_lo, b_hi, _) in zip(works, works[1:]):
         if rows[b_lo]["t_offset_s"] - rows[a_hi]["t_offset_s"] > SAMPLE_BLOCK_GAP_S:
@@ -180,6 +208,135 @@ def _structure_from_samples(samples, duration_s, distance_m) -> list[dict] | Non
     if after["duration_s"] >= SAMPLE_REGION_MIN_S:
         segments.append({**after, "type": "recovery"})
     return segments
+
+
+def _percentile(vals: list[float], q: float) -> float:
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    return s[min(len(s) - 1, int(len(s) * q))]
+
+
+def _interval_lap_hint(laps) -> bool:
+    """佳明圈类型佐证：真课表才出现休息/热身/冷身圈，普通跑步只有 ACTIVE。"""
+    for l in laps or []:
+        if str(l.get("split_type") or "").upper() in INTERVAL_LAP_HINTS:
+            return True
+    return False
+
+
+def _structure_from_dips(samples, laps=None) -> list[dict] | None:
+    """按「明显变慢的休息段」切课：work/rest/recovery。
+
+    与 _structure_from_samples 方向相反——那条路径找快于基线 12% 的快段，
+    适合经典 I/R 间歇；阈值型间歇（3×3000m、组间 70s 慢跑）工作段就是
+    基线速度，快段一个也找不到，但组间休息仍是速度低谷。
+
+    切完之后必须过「跑段规律」校验：每组时长彼此接近，休息时长也彼此
+    接近。长跑途中遇到两三次红灯的课，跑段长短悬殊，过不了校验；只剩
+    1 段休息时无法自证规律，要求佳明圈类型里有休息/热身/冷身圈作证。
+
+    基线取跑动速度的 75 分位而不是中位数：带 10 分钟热身的课，中位数会
+    被热身配速拖下来，休息段就不再「明显低于基线」。
+    """
+    rows = sorted((s for s in samples or []
+                   if s.get("t_offset_s") is not None and s.get("speed_mps") is not None),
+                  key=lambda s: s["t_offset_s"])
+    if len(rows) < 60:
+        return None
+    run_spds = [s["speed_mps"] for s in rows if s["speed_mps"] >= SAMPLE_RUN_MIN_MPS]
+    if len(run_spds) < 30:
+        return None
+    baseline = _percentile(run_spds, BASELINE_PERCENTILE)
+    if baseline <= 0:
+        return None
+    thr = baseline * REST_DIP_FACTOR
+    n = len(rows)
+
+    # 休息候选一：速度低于基线的连续行
+    runs = []
+    i = 0
+    while i < n:
+        if rows[i]["speed_mps"] < thr:
+            j = i
+            while (j + 1 < n and rows[j + 1]["speed_mps"] < thr
+                   and rows[j + 1]["t_offset_s"] - rows[j]["t_offset_s"] <= SAMPLE_MERGE_GAP_S):
+                j += 1
+            runs.append({"a": i - 1, "b": j + 1,
+                         "t0": rows[i]["t_offset_s"], "t1": rows[j]["t_offset_s"]})
+            i = j + 1
+        else:
+            i += 1
+    # 休息候选二：行间空气隙（自动暂停/停表，静止时没有采样行）
+    for k in range(n - 1):
+        if rows[k + 1]["t_offset_s"] - rows[k]["t_offset_s"] >= SAMPLE_GAP_REST_S:
+            runs.append({"a": k, "b": k + 1,
+                         "t0": rows[k]["t_offset_s"], "t1": rows[k + 1]["t_offset_s"]})
+    runs.sort(key=lambda r: r["t0"])
+    merged = []
+    for r in runs:
+        if merged and r["t0"] - merged[-1]["t1"] <= SAMPLE_MERGE_GAP_S:
+            merged[-1]["b"] = max(merged[-1]["b"], r["b"])
+            merged[-1]["t1"] = max(merged[-1]["t1"], r["t1"])
+        else:
+            merged.append(dict(r))
+    runs = [r for r in merged if r["t1"] - r["t0"] >= REST_MIN_S]
+    if len(runs) < 2 and not (runs and _interval_lap_hint(laps)):
+        return None  # 0 段休息没有结构；1 段休息需佳明圈类型佐证
+
+    first_t, last_t = rows[0]["t_offset_s"], rows[-1]["t_offset_s"]
+    # 按休息段把课切成 work / rest / recovery；贴开头/结尾的慢段是热身/冷身
+    seq: list[tuple[str, dict]] = []
+    prev_b = 0
+    for r in runs:
+        if r["a"] >= prev_b:
+            block = _seg_from_rows(rows, prev_b, r["a"])
+            if block["distance_m"] > 0 or block["duration_s"] > 0:
+                seq.append(("work", block))
+        seg = _seg_from_rows(rows, r["a"] + 1, r["b"] - 1)
+        if seg["duration_s"] <= 0:  # 静止段没有采样行，按时间差补
+            seg = {"distance_m": 0.0, "duration_s": round(r["t1"] - r["t0"], 1),
+                   "pace_s_km": None, "avg_hr": None}
+        edge = r["t0"] <= first_t or r["t1"] >= last_t
+        seq.append(("recovery" if edge else "rest", seg))
+        prev_b = r["b"]
+    if prev_b <= n - 1:
+        block = _seg_from_rows(rows, prev_b, n - 1)
+        if block["distance_m"] > 0 or block["duration_s"] > 0:
+            seq.append(("work", block))
+
+    rest_n = sum(1 for t, _ in seq if t == "rest")
+    if rest_n < 2 and not _interval_lap_hint(laps):
+        return None
+    works = [s for t, s in seq if t == "work" and (s.get("distance_m") or 0) >= REP_MIN_DIST_M]
+    if len(works) < 2:
+        return None
+
+    # 跑段中位配速之上 15% 的慢块当热身/冷身（热身若已贴开头，前面不会再有它）
+    med_pace = sorted(w["pace_s_km"] for w in works if w.get("pace_s_km"))
+    if not med_pace:
+        return None
+    ref_pace = med_pace[len(med_pace) // 2]
+    out: list[dict] = []
+    reps: list[dict] = []
+    for typ, seg in seq:
+        if (typ == "work" and seg.get("pace_s_km")
+                and seg["pace_s_km"] >= ref_pace * WARMUP_PACE_FACTOR):
+            typ = "recovery"
+        out.append({**seg, "type": typ})
+        if typ == "work":
+            reps.append(seg)
+    if len(reps) < 2:
+        return None
+    rep_d = [s["duration_s"] for s in reps]
+    rm = sorted(rep_d)[len(rep_d) // 2]
+    if not (rm * REP_SPREAD[0] <= min(rep_d) and max(rep_d) <= rm * REP_SPREAD[1]):
+        return None
+    rest_d = [s["duration_s"] for t, s in seq if t == "rest"]
+    rd = sorted(rest_d)[len(rest_d) // 2]
+    if not (rd * REST_SPREAD[0] <= min(rest_d) and max(rest_d) <= rd * REST_SPREAD[1]):
+        return None
+    return out
 
 
 def _seg_from_rows(rows, lo, hi) -> dict:

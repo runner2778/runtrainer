@@ -1,4 +1,4 @@
-"""手动导入编排：FIT/CSV → RawActivity → 归档原文件 → DB upsert（去重）。"""
+"""手动导入编排：FIT/CSV/TCX/GPX → RawActivity → 归档原文件 → DB upsert（去重）。"""
 from __future__ import annotations
 
 import logging
@@ -11,6 +11,7 @@ from ..utils import filehash
 from .adapter import RawActivity
 from .csv_importer import parse_csv
 from .fit_importer import parse_fit
+from .xml_importer import parse_gpx, parse_tcx
 
 log = logging.getLogger(__name__)
 
@@ -61,9 +62,19 @@ def _archive(path: Path) -> Path:
     return dest
 
 
+def _is_junk(a: RawActivity) -> bool:
+    """误触记录：不足 45 秒或距离为 0，不计入训练量。"""
+    return (a.duration_s or 0) < 45 or (a.distance_m or 0) <= 0
+
+
 def import_fit_file(path: Path | str) -> dict:
     path = Path(path)
     activity = parse_fit(path)
+    if _is_junk(activity):
+        log.info("FIT 跳过 %s：时长 %ss / 距离 %sm 视为误触记录",
+                 path.name, activity.duration_s, activity.distance_m)
+        return {"activity_id": None, "created": False, "name": activity.name,
+                "skipped": "时长过短或距离为 0"}
     dest = _archive(path)
     digest = filehash.sha256_file(path)
     external_id = f"{digest[:16]}_{activity.start_ts}"
@@ -78,11 +89,45 @@ def import_csv_file(path: Path | str) -> list[dict]:
     dest = _archive(path)
     results = []
     for a in activities:
+        if _is_junk(a):
+            results.append({"activity_id": None, "created": False, "name": a.name,
+                            "skipped": "时长过短或距离为 0"})
+            continue
         digest = filehash.sha256_text(f"{a.start_ts}|{a.distance_m}|{a.duration_s}|{a.name}")
         external_id = f"{digest[:16]}_{a.start_ts}"
         aid, created = _persist(a, "csv", external_id, str(dest))
         results.append({"activity_id": aid, "created": created, "name": a.name})
     log.info("CSV 导入 %s 共 %s 条", path.name, len(results))
+    return results
+
+
+def import_xml_file(path: Path | str) -> list[dict]:
+    """TCX / GPX 导入（一对多：TCX 一次导出可能含多次活动）。
+
+    这两个格式覆盖佳明、COROS、Suunto、Polar、Zepp、华为运动健康、Strava
+    的公共导出，换表后不必等某家 API 接入也能把历史导进来。
+    """
+    path = Path(path)
+    suffix = path.suffix.lower()
+    source = suffix.lstrip(".")
+    acts = parse_tcx(path) if suffix == ".tcx" else [parse_gpx(path)]
+    acts = [a for a in acts if a is not None]
+    if not acts:
+        return [{"activity_id": None, "created": False, "name": path.stem,
+                 "skipped": "文件里没有可识别的活动"}]
+    dest = _archive(path)
+    digest = filehash.sha256_file(path)
+    results = []
+    for i, a in enumerate(acts):
+        if _is_junk(a):
+            results.append({"activity_id": None, "created": False, "name": a.name,
+                            "skipped": "时长过短或距离为 0"})
+            continue
+        # 同文件多次活动靠序号区分，否则后一条会覆盖前一条
+        external_id = f"{digest[:16]}_{a.start_ts}" + (f"_{i}" if len(acts) > 1 else "")
+        aid, created = _persist(a, source, external_id, str(dest))
+        results.append({"activity_id": aid, "created": created, "name": a.name})
+    log.info("%s 导入 %s 共 %s 条", source.upper(), path.name, len(results))
     return results
 
 
@@ -98,6 +143,10 @@ def import_files(paths: list[str]) -> dict:
                 skipped += 0 if r["created"] else 1
             elif path.suffix.lower() == ".csv":
                 for r in import_csv_file(path):
+                    imported += 1 if r["created"] else 0
+                    skipped += 0 if r["created"] else 1
+            elif path.suffix.lower() in (".tcx", ".gpx"):
+                for r in import_xml_file(path):
                     imported += 1 if r["created"] else 0
                     skipped += 0 if r["created"] else 1
             else:

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import time
@@ -25,7 +26,31 @@ from ..utils import dates, jsonutil
 log = logging.getLogger(__name__)
 
 CACHE_PREFIX = "coach:"
+LATEST_SUFFIX = ":latest"
 ADJUSTED_STATUS = {"rest": "skipped", "skip": "skipped"}
+
+
+def _advice_key(today: str, extra: bool = False, note: str = "") -> str:
+    """当日建议缓存键。加练请求/附言会改变输出，必须各自成键——否则点
+    「加练」拿回来的是早上那份不含加练建议的缓存，按钮等于没反应。"""
+    if not extra and not note.strip():
+        return f"{CACHE_PREFIX}{today}"
+    tag = hashlib.sha1(f"{int(extra)}|{note.strip()}".encode()).hexdigest()[:8]
+    return f"{CACHE_PREFIX}{today}:{tag}"
+
+
+def _latest_key(today: str) -> str:
+    return f"{CACHE_PREFIX}{today}{LATEST_SUFFIX}"
+
+
+def load_advice(today: str) -> dict | None:
+    """取当日最新一份建议：优先指针指向的变体，没指针时回落到基础键。"""
+    ptr = kv_repo.get_app_state(_latest_key(today))
+    for k in ([ptr] if ptr else []) + [_advice_key(today)]:
+        raw = kv_repo.get_app_state(k)
+        if raw:
+            return jsonutil.loads(raw)
+    return None
 ATHLETE_MODEL_KEY = "athlete_model"
 
 
@@ -142,7 +167,9 @@ def _today_decision(today: date, today_workout: dict | None, model: dict | None,
                     race_in_days: int | None) -> dict:
     """今日决策（本地规则引擎，_gather 与 get_snapshot 共用）。"""
     base = (model or {}).get("fatigue_hr", {}).get("baseline") or None
-    baseline = ({"rhr": base["rhr_median"], "hrv": base["hrv_median"]}
+    baseline = ({"rhr": base["rhr_median"], "hrv": base["hrv_median"],
+                 **({"rhr_sd": base["rhr_sd"]} if base.get("rhr_sd") else {}),
+                 **({"hrv_sd": base["hrv_sd"]} if base.get("hrv_sd") else {})}
                 if base else None)
     return today_decision.decide(
         today_workout, health_repo.get_health_for_date(today.isoformat()),
@@ -170,13 +197,16 @@ def decision_snapshot(today: date | None = None) -> dict | None:
         {"date": dates.ts_to_date(a["start_ts"]).isoformat(),
          "distance_km": (a.get("distance_m") or 0) / 1000,
          "duration_min": (a.get("duration_s") or 0) / 60,
+         "avg_hr": a.get("avg_hr"), "max_hr": a.get("max_hr"),
          "sport": a.get("sport")}
         for a in acts60 if a.get("distance_m")
     ]
     run_sessions = [s for s in sessions
                     if load_metrics.is_running(s.get("sport"))]
+    max_hr = (profile_repo.get_profile() or {}).get("max_hr")
     recent = {
         "acwr": load_metrics.acwr(sessions, today),
+        "acwr_load": load_metrics.load_acwr(sessions, today, max_hr),
         "monotony": load_metrics.monotony(sessions, today),
         "monotony_p90": _monotony_p90(sessions, today),
         "consecutive_days": _consecutive_run_days(run_sessions, today),
@@ -241,6 +271,7 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
         {"date": dates.ts_to_date(a["start_ts"]).isoformat(),
          "distance_km": (a.get("distance_m") or 0) / 1000,
          "duration_min": (a.get("duration_s") or 0) / 60,
+         "avg_hr": a.get("avg_hr"), "max_hr": a.get("max_hr"),
          "sport": a.get("sport")}
         for a in acts if a.get("distance_m")
     ]
@@ -257,6 +288,8 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
     recent = {
         "weekly_km": [round(w["km"], 1) for w in weekly],
         "acwr": load_metrics.acwr(sessions, today),
+        "acwr_load": load_metrics.load_acwr(
+            sessions, today, (profile_repo.get_profile() or {}).get("max_hr")),
         "monotony": load_metrics.monotony(sessions, today),
         "monotony_p90": _monotony_p90(sessions, today),
         "strain": load_metrics.strain(sessions, today),
@@ -465,7 +498,8 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
 
 
 def _persist_batch(ctx: dict, output: CoachOutput, items: list[dict], guard_log: list[str],
-                   model: str, prompt: dict, extra_requested: bool) -> list[int]:
+                   model: str, prompt: dict, extra_requested: bool,
+                   note: str = "") -> list[int]:
     """调整项逐条落库（pending），全被护栏丢弃时记录一条 keep 回退。返回 ids。"""
     plan = plan_repo.get_active_plan()
     plan_id = plan["id"]
@@ -494,8 +528,9 @@ def _persist_batch(ctx: dict, output: CoachOutput, items: list[dict], guard_log:
         })
     for r in rows:
         ids.append(adjustment_repo.create_adjustment(r)["id"])
+    key = _advice_key(today, extra_requested, note)
     kv_repo.set_app_state(
-        f"{CACHE_PREFIX}{today}",
+        key,
         jsonutil.dumps({
             "ids": ids, "summary": output.summary, "readiness": output.readiness,
             "key_signals": output.key_signals, "weekly_notes": output.weekly_notes,
@@ -503,6 +538,8 @@ def _persist_batch(ctx: dict, output: CoachOutput, items: list[dict], guard_log:
             "model": model,
         }),
     )
+    # 指针：读取侧（教练页/仪表盘/批准入口）只认「当日最新」，不必知道变体键
+    kv_repo.set_app_state(_latest_key(today), key)
     return ids
 
 
@@ -575,7 +612,7 @@ def _validated(client, prompt: dict, cls) -> "CoachOutput | ChatOutput":
 def request_advice(extra_requested: bool = False, user_note: str = "") -> dict:
     """触发一次 AI 建议（当日已有则直接返回缓存）。"""
     today = dates.today()
-    cached = kv_repo.get_app_state(f"{CACHE_PREFIX}{today.isoformat()}")
+    cached = kv_repo.get_app_state(_advice_key(today.isoformat(), extra_requested, user_note))
     if cached:
         return get_snapshot()
 
@@ -596,7 +633,7 @@ def request_advice(extra_requested: bool = False, user_note: str = "") -> dict:
     g = ctx["guard"]
     items, guard_log = guardrails.validate(output, guardrails.GuardContext(**g))
     model = getattr(client, "model", "mock")
-    _persist_batch(ctx, output, items, guard_log, model, prompt, extra_requested)
+    _persist_batch(ctx, output, items, guard_log, model, prompt, extra_requested, user_note)
     return get_snapshot()
 
 
@@ -606,9 +643,8 @@ def get_snapshot() -> dict:
     today = today_d.isoformat()
     plan = plan_repo.get_active_plan()
     advice = None
-    cached = kv_repo.get_app_state(f"{CACHE_PREFIX}{today}")
-    if cached:
-        data = jsonutil.loads(cached)
+    data = load_advice(today)
+    if data:
         rows = [adjustment_repo.get_adjustment(i) for i in data.get("ids", [])]
         advice = {
             "summary": data.get("summary"), "readiness": data.get("readiness"),
@@ -660,8 +696,8 @@ def decide_advice(approve: bool) -> dict:
     plan = plan_repo.get_active_plan()
     if not plan:
         raise RuntimeError("没有活动计划")
-    cached = kv_repo.get_app_state(f"{CACHE_PREFIX}{dates.today().isoformat()}")
-    ids = jsonutil.loads(cached).get("ids", []) if cached else None
+    data = load_advice(dates.today().isoformat())
+    ids = (data or {}).get("ids")
     if ids is None:  # 旧数据兼容：无缓存时取全部 pending
         rows = adjustment_repo.list_adjustments(plan["id"], status="pending", limit=200)
     else:
@@ -780,16 +816,19 @@ def _refresh_title_numbers(w: dict) -> None:
 
 def _zone_pace_fields(paces: dict, zone: str | None) -> tuple:
     """按引擎口径（plan_engine._mk_draft）把 zone 映射为落库配速字段：
-    E/RECOVERY 为带两端（slow 慢端），M/T1/T/I/R 为单值，无带/未知为 None。"""
+    E 为带两端（slow 慢端），M/T1/T/I/R 为单值，无带/未知为 None。
+    恢复课没有单独一档配速，AI 若给 zone=RECOVERY 即 E 配速，归到 E。"""
+    if zone == "RECOVERY":
+        zone = "E"
     if not zone or zone not in paces:
         return None, None
-    if zone in ("E", "RECOVERY"):
+    if zone == "E":
         return paces[zone]["slow_s_km"], paces[zone]["fast_s_km"]
     return paces[zone], paces[zone]
 
 
-# kind 属强度带的集合（zone 与 kind 一一对应）；LR 例外允许 E/M，见下方注释
-_ZONE_KINDS = ("E", "RECOVERY", "M", "T1", "T", "I", "R")
+# kind → 落库 pace_zone（一一对应）：恢复跑按原书口径就是 E 配速，归 E
+_KIND_ZONE = {"E": "E", "RECOVERY": "E", "M": "M", "T1": "T1", "T": "T", "I": "I", "R": "R"}
 
 
 def _apply_row(plan: dict, r: dict) -> None:
@@ -810,7 +849,9 @@ def _apply_row(plan: dict, r: dict) -> None:
         ai_title = (changes.get("title") or "").strip()
         ai_desc = (changes.get("description") or "").strip()
         for k, v in changes.items():
-            if k in w:
+            # 位置（日期/时段）不随 modify/decrease 落地：否则课会被挪到别的天
+            # 而 week_index 还停在旧周，日历与课表对不上
+            if k in w and k not in guardrails.PLACEMENT_KEYS:
                 w[k] = v
         if w.get("kind") != old_kind:
             # 类型变更 → 界面文字/分段必须跟着换，否则日历格子与详情页残留
@@ -844,8 +885,8 @@ def _apply_row(plan: dict, r: dict) -> None:
         # 归 E），CROSS 等无强度带 → zone=None 并清空配速。
         if w.get("kind") != old_kind or w.get("pace_zone") != old_zone:
             k = w["kind"]
-            if k in _ZONE_KINDS:
-                zone = k
+            if k in _KIND_ZONE:
+                zone = _KIND_ZONE[k]
             elif k == "LR":
                 zone = w.get("pace_zone") if w.get("pace_zone") in ("E", "M") else "E"
             else:
@@ -877,7 +918,7 @@ def _apply_row(plan: dict, r: dict) -> None:
         paces = vd.pace_table(float(plan["vdot"]))
         if not dist:
             dist = round(dur * 60 / paces["E"]["slow_s_km"], 1)
-        # 加练同样落 canonical 配速（E/RECOVERY 带两端），日历弹窗不用现算 fallback
+        # 加练同样落 canonical 配速（E 带两端，其余单值），日历弹窗不用现算 fallback
         slow, fast = _zone_pace_fields(paces, zone)
         slot = int(changes.get("slot") or 1)
         title = "加练 · 放松晚跑（二练）" if slot == 2 else f"加练 · {kind}"
@@ -999,7 +1040,163 @@ _KNOWLEDGE_WORDS = ("为什么", "怎么", "如何", "什么", "营养", "碳水
                     "伤病", "受伤", "酸痛", "恢复期", "恢复多久", "睡多久", "多久",
                     "标准", "研究", "最新", "备赛", "减量", "能量胶", "补给",
                     "拉伸", "跑姿", "热身", "比赛策略", "心率区", "阈值", "间歇",
-                    "配速训练", "该怎么", "该不该", "能不能", "吃多少")
+                    "配速训练", "该怎么", "该不该", "能不能", "吃多少",
+                    # 等级/达标/纪录类（2026-10 增强）：归入知识问题以触发已有的
+                    # 联网检索——标准数值属于外部事实，必须去查，不能凭记忆报
+                    "等级", "达标", "精英级", "大众选手", "运动员等级", "纪录", "记录线")
+
+# 质疑类词：训练者在反驳我上一条回复里的某个结论（真实对话「你在乱说啥」后
+# 教练答成了另一件不相干的事）。命中即进质疑门控。
+# 纯打招呼（没有问句、没有请求）：真人一句问候就完了
+_GREETING_RE = re.compile(
+    r"^\s*(?:你好|您好|哈喽|嗨|hi|hello|hey|早|早上好|早安|晚上好|晚安|在吗|在么|"
+    r"在不在|忙吗)[\s!！。.~～,，、]*$", re.IGNORECASE)
+
+
+def _is_greeting(text: str) -> bool:
+    return bool(_GREETING_RE.match((text or "").strip()))
+
+
+_CHALLENGE_WORDS = ("乱说", "胡说", "瞎说", "你确定", "确定吗", "不对", "不是这样",
+                    "错了", "什么鬼", "谁说的", "哪有", "离谱", "搞错", "别骗",
+                    "真的假的", "你认真的")
+# 质疑回复里出现这些词 = 已在「复述被质疑的结论 → 重新核对 → 明确表态」，
+# 放行；都没有就说明它又漂走了
+_ACK_WORDS = ("我错", "抱歉", "对不起", "更正", "确实不", "我记错", "我说错",
+              "我核对", "重新核", "我坚持", "我保留", "是我搞错", "你说得对",
+              "你是对的", "我重算", "我再确认")
+
+# 等级标/标准/纪录类问题：这类数值属于外部事实，AI 记忆不可靠。
+# 只用指向明确的外部标准词——泛化的「标准」交给上面 _KNOWLEDGE_WORDS 触发联网检索，
+# 不放进来，免得无关问题也被塞一句「标准我记不准」的提示。
+# 与 prompt_builder.STANDARD_WORDS 同一份（题面注入标准表时用同一判据）。
+_STANDARD_WORDS = prompt_builder.STANDARD_WORDS
+
+# 回复里「断言一个等级标准数值」的形态，例如实测到的「半马二级（1小时20分）」。
+# 只认「等级词 + 系词/括号 + 成绩」这种断言式——「按你说的二级 1:17」这种
+# 转述训练者给的值不会命中（系词缺失），避免误伤。
+# 不含「纪录」：「你的 10K 纪录是 35:38」引自【近一年最佳成绩】，是有据的。
+_STD_CLAIM_RE = re.compile(
+    r"(国际级运动健将|运动健将|一级运动员|二级运动员|三级运动员|一级|二级|三级|"
+    r"精英级|等级|达标)(?:的)?(?:标准|成绩|线|达标线)?\s*"
+    r"(?:（[^）]{0,12}）)?\s*"
+    r"(?:是|为|：|:|（|\()\s*"
+    r"(?:约|大约|差不多)?\s*"
+    r"(\d{1,2}\s*[:：]\s*\d{2}|\d+\s*小时\s*\d+\s*分|\d+\s*分\s*\d+\s*秒)")
+
+# 同一句里紧跟其后的自我更正 → 该数值是「复述自己上一条的错」，不是新断言
+_STD_CLAIM_FIX_RE = re.compile(r"记错|搞错|说错|说反|正确的是|更正|修正|应为|才对")
+# 同一句里数值前面就带着「我刚才说…」= 明摆着的引述，也不算新断言
+_STD_CLAIM_QUOTE_RE = re.compile(r"我刚才|上一条|上次说|我之前说|我说过|我原话|我上句")
+
+
+# 「数字+单位 … 低于/超过 … 数字+单位」且方向与数值相反 → 自相矛盾的句子。
+# 真实病句：「实际跑量 64.6km 远低于计划 36.1km」（64.6 明明大于 36.1）；
+# 只匹配同一单位的两个数字，宁可漏报不要误报。
+_CONTRA_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(km|公里|分钟|小时)\s*[^。；;！!？?\n]{0,16}?"
+    r"(远低于|低于|少于|不及|远高于|高于|多于|超过|超出|超额)\s*[^。；;！!？?\n]{0,16}?"
+    r"(\d+(?:\.\d+)?)\s*(km|公里|分钟|小时)")
+_CONTRA_DOWN = ("远低于", "低于", "少于", "不及")
+
+# 无调整时不该出现的批准话术（闲聊/咨询/复盘也挂这句，是「模板感」的主要来源）
+_APPROVAL_RE = re.compile(r"\n*[^\n]*(?:请确认后点(?:击)?批准生效)[^\n]*\s*$")
+
+
+def _reply_contradiction(reply: str) -> str | None:
+    """回复里「数字与用词方向相反」的句子；返回该句片段，没有则 None。"""
+    for m in _CONTRA_RE.finditer(reply or ""):
+        a, ua, word, b, ub = m.groups()
+        if ua != ub:
+            continue
+        x, y = float(a), float(b)
+        if (word in _CONTRA_DOWN and x > y) or (word not in _CONTRA_DOWN and x < y):
+            return m.group(0).strip()
+    return None
+
+
+def _strip_approval_line(reply: str) -> str:
+    """没给出任何调整时剥掉结尾的「请确认后点批准生效」。"""
+    return _APPROVAL_RE.sub("", reply or "").rstrip()
+
+
+_TIME_FORMS = (
+    re.compile(r"^(\d{1,2})\s*[:：]\s*(\d{2})\s*[:：]\s*(\d{2})$"),
+    re.compile(r"^(\d{1,2})\s*[:：]\s*(\d{2})$"),
+    re.compile(r"^(\d+)\s*小时\s*(\d+)\s*分(?:(\d+)\s*秒)?$"),
+    re.compile(r"^(\d+)\s*分\s*(\d+)\s*秒$"),
+)
+
+
+def _time_to_seconds(txt: str) -> int | None:
+    """把「1:17:30」「1小时17分」「77分」统一成秒；认不出返回 None。"""
+    s = (txt or "").strip()
+    for i, rx in enumerate(_TIME_FORMS):
+        m = rx.match(s)
+        if not m:
+            continue
+        g = m.groups()
+        if i == 0:
+            return int(g[0]) * 3600 + int(g[1]) * 60 + int(g[2])
+        if i == 1:
+            return int(g[0]) * 3600 + int(g[1]) * 60
+        if i == 2:
+            return int(g[0]) * 3600 + int(g[1]) * 60 + int(g[2] or 0)
+        return int(g[0]) * 60 + int(g[1])
+    return None
+
+
+def _level_expected(word: str, table: dict[str, str]) -> str | None:
+    """「二级」→ 表里二级运动员的成绩；表里没有这一级则 None。"""
+    if word in table:
+        return table[word]
+    for key, val in table.items():
+        if key.startswith(word):
+            return val
+    return None
+
+
+def _standard_claim(reply: str, allow: set[str] | None = None) -> str | None:
+    """回复里断言了某个等级标准的具体成绩；返回该片段，没有则 None。
+
+    allow 是有据可查的标准值集合（【等级标准参考】块）——与其中任一条相差
+    不超过 60 秒（引用时四舍五入到分钟）就不算编造。等级名与数值还要配对：
+    实测模型把二级的数值挂到一级头上（「半马二级（一级运动员）是 1:11:30」），
+    只检查「这个数在不在表里」拦不住这种张冠李戴。
+
+    实测过：即使题面明写「不要报标准数字」，glm-4.7-flash 仍会写出
+    「半马二级（1小时20分）」——所以这条必须靠代码拦，不能只靠提示词。
+
+    例外：同一句里紧接着自己更正（「…1:30，是我记错了，正确的是…」）算复述旧错，
+    不算断言——铁律要求被质疑时先原样复述上一句，复述里必然带着那个错值。
+    """
+    refs = [s for s in (_time_to_seconds(t) for t in (allow or ())) if s is not None]
+    table = prompt_builder.level_standard_map()
+    for m in _STD_CLAIM_RE.finditer(reply or ""):
+        got = _time_to_seconds(m.group(2))
+        if got is None:
+            continue
+        exp_txt = _level_expected(m.group(1), table)
+        if exp_txt is not None:
+            exp = _time_to_seconds(exp_txt)
+            if exp is not None and abs(got - exp) <= 60:
+                continue
+        elif any(abs(got - r) <= 60 for r in refs):
+            continue
+        tail = re.split(r"[。；;！!？?\n]", (reply or "")[m.end():], maxsplit=1)[0][:40]
+        if _STD_CLAIM_FIX_RE.search(tail):
+            continue
+        head = re.split(r"[。；;！!？?\n]", (reply or "")[:m.start()])[-1][-24:]
+        if _STD_CLAIM_QUOTE_RE.search(head):
+            continue
+        return m.group(0).strip()
+    return None
+
+
+def _ask_standard(text: str) -> bool:
+    """这条消息是否在问外部等级/标准/纪录类数值。"""
+    return any(w in (text or "") for w in _STANDARD_WORDS)
+
 
 
 def _chat_intent(text: str) -> set[str]:
@@ -1014,31 +1211,84 @@ def _chat_intent(text: str) -> set[str]:
     return intent
 
 
-def _chat_answer_nudge(text: str, output: ChatOutput) -> str | None:
-    """回复没接住问题的针对性提示；返回 None 表示接住了。"""
+def _chat_answer_nudge(text: str, output: ChatOutput, web: bool = False) -> str | None:
+    """回复没接住问题的针对性提示；返回 None 表示接住了。
+
+    多条同时命中时合并成一次重试（只重试一次，分开返回会漏掉后面的门控）。
+    门控按严重程度排序：编标准值 > 数字自相矛盾 > 无视质疑 > 答跑题。
+    """
     intent = _chat_intent(text)
     reply = output.reply or ""
+    challenged = any(w in text for w in _CHALLENGE_WORDS)
+    nudges: list[str] = []
+
+    # 编外部标准值（实测复现，提示词拦不住）：本轮没有联网结果时，凡是断言
+    # 等级标准的成绩都视为不可信——除非它正好等于训练者提供过的标准表里的数值。
+    # 被质疑时也检查：实测「你在乱说啥」那一轮，模型重新核对后又把「半马二级的标准
+    # 是 1:30」重复了一遍，标准值还是错的。
+    if (_ask_standard(text) or challenged) and not web:
+        claim = _standard_claim(reply, allow=prompt_builder.level_standard_times())
+        if claim:
+            nudges.append(
+                "注意：本轮没有联网检索结果，但你的回复里断言了一个标准成绩——「" + claim +
+                "」。这个数字不是从【等级标准参考】里来的，是你凭记忆写的，最严重的错误就出在这里。"
+                "请重写 reply：要么改用【等级标准参考】块里的数值（那是训练者本人提供的），"
+                "要么如实说「这个标准的准确数值我记不准，不敢给你一个可能是错的数」，"
+                "改用训练者自己【当前水平预估】【近一年各距离最佳成绩】里的成绩说明他现在能跑多少。"
+                "（若这句是你在原样复述自己上一条被质疑的结论，复述可以保留，"
+                "但复述之后必须明确纠正，不能再把同一个错值当成核对结果写出来。）")
+
+    # 数字方向说反（真实病句「实际跑量 64.6km 远低于计划 36.1km」）
+    bad = _reply_contradiction(reply)
+    if bad:
+        nudges.append(
+            "注意：你的回复里有一句数字与用词方向相反——「" + bad + "」。"
+            "请重新核对这一句：实际值大于计划值是「超额完成」，小于计划值才是「没跑够」；"
+            "时间越短越快、配速数字越小越快。改正后重写整条回复，其余内容可保留。")
+
+    # 训练者在质疑上一条回复，回复却没有「复述被质疑的结论 → 重新核对 → 明确表态」
+    if any(w in text for w in _CHALLENGE_WORDS) and not any(w in reply for w in _ACK_WORDS):
+        nudges.append(
+            "注意：训练者这句话是在质疑你上一条回复里的某个结论。不要换话题、不要重新泛泛复盘。"
+            "reply 开头先原样复述他质疑的那句话（「我刚才说…」），然后重新核对"
+            "（对着【】块里的数字重算，或把逻辑重推一遍），最后明确表态——"
+            "「我核对了一遍，是我说错了，正确的是…」或「我保留这个判断，依据是…」。"
+            "若那个结论涉及等级标准/纪录/他人成绩这类你记忆里的东西而没有权威来源，"
+            "直接承认记不准、不要硬给数字。")
+
     # 问水平/成绩：reply 必须给具体成绩/VDOT/明确说数据不足，否则是跑题复盘
     if "estimate" in intent:
-        import re as _re
-        has_number = bool(_re.search(r"\d{1,2}[:：]\d{2}", reply)) or "VDOT" in reply
+        has_number = bool(re.search(r"\d{1,2}[:：]\d{2}", reply)) or "VDOT" in reply
         has_decline = any(w in reply for w in ("不足", "无法", "缺少", "样本"))
         if not (has_number or has_decline):
-            return ("\n\n注意：训练者刚才问的是他现在的成绩/水平（如「5K 能跑多少、"
-                    "各项成绩水平、预估 VDOT」）。请直接引用【当前水平预估】与"
-                    "【近一年各距离最佳成绩】里的具体数字作答（先给结论，例如"
-                    "「你现在 5K 大约 20:30，等效 VDOT 50」），依据一两句即可；"
-                    "不要再写当天训练复盘，也不要给模糊话。若数据确实不足，明说"
-                    "缺什么、跑几次后能补。")
+            nudges.append(
+                "注意：训练者刚才问的是他现在的成绩/水平（如「5K 能跑多少、"
+                "各项成绩水平、预估 VDOT」）。请直接引用【当前水平预估】与"
+                "【近一年各距离最佳成绩】里的具体数字作答（先给结论，例如"
+                "「你现在 5K 大约 20:30，等效 VDOT 50」），依据一两句即可；"
+                "不要再写当天训练复盘，也不要给模糊话。若数据确实不足，明说"
+                "缺什么、跑几次后能补。")
+
     # 改课请求（非「怎么/如何」疑问句）：必须 user_requested=true 且有落地动作
     if ("plan" in intent and not any(w in text for w in _QUESTION_WORDS)
             and not (output.user_requested and output.adjustments)):
-        return ("\n\n注意：训练者这条消息看起来是在要求调整课表/训练安排"
-                "（改/挪/取消/增减课或休息等）。请按改课请求处理：user_requested=true"
-                " 并给出具体 adjustments（含每条 reason）；做不到的部分用 reason 说明"
-                "并给替代安排。若你判断他其实是在咨询而非要求改课，就直接回答咨询"
-                "本身、user_requested=false。两种情况都不许写与问题无关的训练复盘。")
-    return None
+        nudges.append(
+            "注意：训练者这条消息看起来是在要求调整课表/训练安排"
+            "（改/挪/取消/增减课或休息等）。请按改课请求处理：user_requested=true"
+            " 并给出具体 adjustments（含每条 reason）；做不到的部分用 reason 说明"
+            "并给替代安排。若你判断他其实是在咨询而非要求改课，就直接回答咨询"
+            "本身、user_requested=false。两种情况都不许写与问题无关的训练复盘。")
+
+    # 纯打招呼：真人一句问候就完；实测模型把整周课表铺一遍、末尾再挂一句
+    # 「请确认后点批准生效」，既像机器人又没回答任何问题
+    if _is_greeting(text) and len(reply) > 160:
+        nudges.append(
+            "注意：训练者只是打了个招呼，没有提出任何问题或要求。请把 reply 压到"
+            "两三句以内（问候 + 今天状态或明天的安排一句话即可），不要铺整周课表、"
+            "不要逐日罗列、不要给调整方案、不要写「请确认后点批准生效」。"
+            "他要是想知道计划，会自己问。")
+
+    return "\n\n".join(nudges) if nudges else None
 
 
 def _maybe_web_search(text: str) -> list[dict] | None:
@@ -1081,6 +1331,9 @@ def chat(message: str) -> dict:
     # 训练者这条消息像改课请求 → 提示词附上远期课表（+7 天至比赛），
     # AI 才能针对未来任意周给出带正确 id/日期的调整建议
     ctx["show_full_plan"] = "plan" in _chat_intent(message)
+    # 等级/标准/纪录类问题且联网没查到 → 提示词里明写「本轮无权威数据源」，
+    # 堵住「凭记忆报一个标准值再拿它推差距」
+    ctx["ask_standard"] = _ask_standard(message)
 
     web = _maybe_web_search(message)
     prompt = prompt_builder.build_chat(ctx, chat_repo.list_messages(limit=50), web=web)
@@ -1097,7 +1350,7 @@ def chat(message: str) -> dict:
     t0 = time.monotonic()
     output = _validated_no_echo(client, prompt, ChatOutput)
     # 质量门控：没接住问题（答成跑题复盘）→ 针对性提示重试一次
-    nudge = _chat_answer_nudge(message, output)
+    nudge = _chat_answer_nudge(message, output, web=bool(web))
     if nudge:
         log.warning("聊天回复疑似跑题（意图门控），附提示重试一次")
         output = _validated_no_echo(
@@ -1135,6 +1388,10 @@ def chat(message: str) -> dict:
     if ids:
         reply += ("\n\n✍️ 调整方案已列在上方（每条都写了理由）。在你点「✓ 批准」之前，"
                   "课表不会变动；确认后我才逐项应用到日历，点「✖ 拒绝」则维持原计划。")
+    else:
+        # 闲聊/咨询/复盘不该出现批准话术（真实对话里用户只发「你好」，回复也挂着
+        # 这句，是「模板感」的主要来源）
+        reply = _strip_approval_line(reply)
     user_row = chat_repo.create_message("user", message)
     coach_row = chat_repo.create_message(
         "coach", reply, adjustment_ids=ids, profile_updates=profile_applied, model=model)

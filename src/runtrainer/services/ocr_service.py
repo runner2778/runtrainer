@@ -11,6 +11,7 @@ import logging
 import re
 import subprocess
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 
 from .. import config
@@ -24,8 +25,8 @@ OCR_TIMEOUT_S = 45
 # 「认出了成绩」的判据：只有 name 不算（OCR 总能把标题行读出来，若拿它当成功
 # 判据，一张风景照配个字也能「识别成功」并预填一个空表单）。
 _MEASURE_FIELDS = frozenset({
-    "distance_m", "duration_s", "avg_pace_s_km", "avg_hr", "avg_cadence",
-    "stride_length_m", "calories", "feel", "rpe",
+    "distance_m", "duration_s", "avg_pace_s_km", "avg_hr", "max_hr", "avg_cadence",
+    "stride_length_m", "calories", "elevation_gain_m", "feel", "rpe",
 })
 
 # PowerShell 5.1 + WinRT 投影（纯 ASCII）。WinRT 的 IAsyncOperation 不能直接
@@ -83,9 +84,80 @@ _PACE_LABEL = re.compile(r"/\s*km|每公里|配速|pace", re.IGNORECASE)
 _UNIT_ONLY = re.compile(rf"^\s*(?:{_KM}|{_M})\s*$", re.IGNORECASE)
 _BARE_NUM = re.compile(r"^\s*(\d{1,3}(?:\.\d{1,3})?)\s*$")
 
+# 各品牌成绩页的字段标签。佳明/Strava/Nike 用英文、COROS/华为/Keep/悦跑圈用中文，
+# 同一字段的叫法也不同——「运动时间」是去停表的移动时间，「用时」含停表时间，
+# 混用会让配速和负荷都偏大。按标签就近取值，比全局取第一个数字稳。
+_MOVING_LABEL = re.compile(r"运动时间|移动时间|有效时间|moving\s*time|active\s*time",
+                           re.IGNORECASE)
+_ELAPSED_LABEL = re.compile(r"总用时|总时长|用时|耗时|总时间|持续时间|elapsed\s*time|total\s*time",
+                            re.IGNORECASE)
+_MAX_HR_LABEL = re.compile(r"最大心率|最高心率|max(?:imum)?\s*(?:hr|heart\s*rate)",
+                           re.IGNORECASE)
+_AVG_HR_LABEL = re.compile(r"平均心率|平均心|avg(?:erage)?\s*(?:hr|heart\s*rate)",
+                           re.IGNORECASE)
+_CADENCE_LABEL = re.compile(r"平均步频|步频|avg(?:erage)?\s*cadence|cadence",
+                            re.IGNORECASE)
+_ELEV_LABEL = re.compile(r"累计爬升|爬升|累计上升|elevation\s*gain|(?:total\s*)?ascent",
+                         re.IGNORECASE)
+_NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+
+# 日期：佳明/Strava 用 2026-10-20 或 10/20/2026，国内 App 用 2026年10月20日。
+# 后面的时间是可选的（有的截图只到日）。年份缺失时按当年猜，跨年再往前推一年。
+_DATE_YMD = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?"
+                       r"(?:[^\d\n]{0,6}(\d{1,2}):(\d{2}))?")
+_DATE_MD = re.compile(r"(?<![\d/.-])(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+                      r"(?:[^\d\n]{0,6}(\d{1,2}):(\d{2}))?")
+
 
 def _lines(text: str) -> list[str]:
     return [ln.strip() for ln in text.splitlines() if ln.strip()]
+
+
+def _hm(secs: int) -> str:
+    h, rem = divmod(int(secs), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _labeled_number(lines: list[str], label_re: re.Pattern,
+                    lo: float, hi: float, lookahead: int = 2) -> tuple[float, str] | None:
+    """标签附近第一个落在 [lo, hi] 的数。
+
+    同一行有多个「标签 + 值」时只看标签之后的文字（「平均心率 152 最大心率 178」
+    取最大心率时不能取到前面的 152）。
+    """
+    for i, ln in enumerate(lines):
+        m = label_re.search(ln)
+        if not m:
+            continue
+        for j in range(i, min(i + 1 + lookahead, len(lines))):
+            seg = lines[j][m.end():] if j == i else lines[j]
+            for num in _NUMBER.finditer(seg):
+                v = float(num.group(0).replace(",", ""))
+                if lo <= v <= hi:
+                    return v, lines[j].strip()
+    return None
+
+
+def _duration_at(lines: list[str], label_re: re.Pattern) -> tuple[int, str] | None:
+    """标签附近的时长（h:mm:ss > mm:ss > N 分钟）。"""
+    for i, ln in enumerate(lines):
+        m = label_re.search(ln)
+        if not m:
+            continue
+        for j in range(i, min(i + 3, len(lines))):
+            seg = lines[j][m.end():] if j == i else lines[j]
+            hm = _TIME_HMS.search(seg)
+            if hm:
+                return (int(hm.group(1)) * 3600 + int(hm.group(2)) * 60
+                        + int(hm.group(3))), lines[j].strip()
+            ms = _TIME_MS.search(seg)
+            if ms:
+                return int(ms.group(1)) * 60 + int(ms.group(2)), lines[j].strip()
+            mins = re.search(r"(\d{1,3})\s*(?:分钟|min|分)\b", seg, re.IGNORECASE)
+            if mins:
+                return int(mins.group(1)) * 60, lines[j].strip()
+    return None
 
 
 def _labeled_value(lines: list[str], label_re: re.Pattern, value_re: re.Pattern,
@@ -170,6 +242,41 @@ def parse_activity_text(raw: str) -> dict:
     def find(pat: str) -> re.Match | None:
         return re.search(pat, text, re.IGNORECASE)
 
+    # --- 日期/时间：先读，再从扫描文本里挖掉 ---
+    # 「10月20日 07:12」里的 07:12 会被下面的时长/配速兜底正则当成 7分12秒 /
+    # 7:12 配速（432 s/km 恰在合法域内），所以必须先把日期占位抹掉再扫。
+    date_span = None
+    m = _DATE_YMD.search(text)
+    if m:
+        y, mo, dd = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 2000 <= y <= datetime.now().year + 1 and 1 <= mo <= 12 and 1 <= dd <= 31:
+            date_span = m.span()
+            stamp = f"{y:04d}-{mo:02d}-{dd:02d}"
+            if m.group(4):
+                stamp += f" {int(m.group(4)):02d}:{int(m.group(5)):02d}"
+            fields["start_local"] = stamp
+            matched["start_local"] = m.group(0).strip()
+    if "start_local" not in fields:
+        m = _DATE_MD.search(text)
+        if m and 1 <= int(m.group(1)) <= 12 and 1 <= int(m.group(2)) <= 31:
+            date_span = m.span()
+            year = datetime.now().year
+            mo, dd = int(m.group(1)), int(m.group(2))
+            # 只有月日：按当年处理；若落在未来（截图是去年的），往前推一年
+            if (mo, dd) > (datetime.now().month, datetime.now().day):
+                year -= 1
+            stamp = f"{year:04d}-{mo:02d}-{dd:02d}"
+            if m.group(3):
+                stamp += f" {int(m.group(3)):02d}:{int(m.group(4)):02d}"
+            fields["start_local"] = stamp
+            matched["start_local"] = m.group(0).strip()
+            warnings.append(f"截图日期没写年份，已按 {year} 年处理，请核对")
+    scan_text = text
+    if date_span:
+        scan_text = (text[:date_span[0]] + " " * (date_span[1] - date_span[0])
+                     + text[date_span[1]:])
+    scan_lines = _lines(scan_text)
+
     # --- 距离 ---
     # 数字与单位之间只允许同行空白（[ \t]* 而非 \s*）：用 \s* 会跨行走，
     # 真机实测「用时 50:00\n心率 300」里 "00" 会被当成心率值、单位取到下一行的
@@ -189,27 +296,40 @@ def parse_activity_text(raw: str) -> dict:
                 fields["distance_m"] = round(float(m.group(1).replace(",", "")), 1)
                 matched["distance_m"] = m.group(0).strip()
 
-    # --- 用时：先 h:mm:ss，再 mm:ss ---
-    m = _TIME_HMS.search(text)
-    if m:
-        fields["duration_s"] = (int(m.group(1)) * 3600 + int(m.group(2)) * 60
-                                + int(m.group(3)))
-        matched["duration_s"] = m.group(0)
+    # --- 用时：运动时间（去停表）优先，其次总用时，最后全文兜底 ---
+    moving = _duration_at(scan_lines, _MOVING_LABEL)
+    elapsed = _duration_at(scan_lines, _ELAPSED_LABEL)
+    if moving and elapsed and abs(moving[0] - elapsed[0]) > max(30, moving[0] * 0.02):
+        fields["duration_s"] = moving[0]
+        matched["duration_s"] = moving[1]
+        warnings.append(
+            f"截图同时有运动时间 {_hm(moving[0])} 与总用时 {_hm(elapsed[0])}，"
+            "已按运动时间计（停表时段不计）")
+    elif moving or elapsed:
+        v, src = moving or elapsed
+        fields["duration_s"] = v
+        matched["duration_s"] = src
     else:
-        m = _TIME_MS.search(text)
+        m = _TIME_HMS.search(scan_text)
         if m:
-            fields["duration_s"] = int(m.group(1)) * 60 + int(m.group(2))
+            fields["duration_s"] = (int(m.group(1)) * 3600 + int(m.group(2)) * 60
+                                    + int(m.group(3)))
             matched["duration_s"] = m.group(0)
         else:
-            m = find(rf"(\d{{1,3}})[ \t]*{_MIN}")
+            m = _TIME_MS.search(scan_text)
             if m:
-                fields["duration_s"] = int(m.group(1)) * 60
-                matched["duration_s"] = m.group(0).strip()
+                fields["duration_s"] = int(m.group(1)) * 60 + int(m.group(2))
+                matched["duration_s"] = m.group(0)
+            else:
+                m = re.search(rf"(\d{{1,3}})[ \t]*{_MIN}", scan_text)
+                if m:
+                    fields["duration_s"] = int(m.group(1)) * 60
+                    matched["duration_s"] = m.group(0).strip()
 
     # --- 配速：优先带 /km 或 配速 标签的行，避免把用时/距离当配速 ---
     def _pace_candidates() -> list[re.Match]:
         out: list[re.Match] = []
-        for ln in lines:
+        for ln in scan_lines:
             if not _PACE_LABEL.search(ln):
                 continue
             for mm in _PACE.finditer(ln):
@@ -217,7 +337,7 @@ def parse_activity_text(raw: str) -> dict:
         if not out:
             # 无标签时的兜底：跳过长得像「距离」「用时」的行，否则「10.00 km」
             # 里的 10.00 会被读成 10:00/km（600 s/km 恰好在合法域内，守卫拦不住）
-            for ln in lines:
+            for ln in scan_lines:
                 if re.search(rf"{_KM}|{_BPM}|{_SPM}", ln, re.IGNORECASE):
                     continue
                 for mm in _PACE.finditer(ln):
@@ -237,17 +357,42 @@ def parse_activity_text(raw: str) -> dict:
         fields["avg_pace_s_km"] = secs
         matched["avg_pace_s_km"] = pace_m.group(0)
 
-    # --- 心率 ---
-    m = find(rf"(\d{{2,3}})[ \t]*{_BPM}")
-    if m:
-        fields["avg_hr"] = float(m.group(1))
-        matched["avg_hr"] = m.group(0).strip()
+    # --- 心率：最大心率与平均心率分开认（都带 bpm 时不能都塞给 avg_hr）---
+    mx = _labeled_number(scan_lines, _MAX_HR_LABEL, 60, 230)
+    if mx:
+        fields["max_hr"] = mx[0]
+        matched["max_hr"] = mx[1]
+    avg = _labeled_number(scan_lines, _AVG_HR_LABEL, 60, 230)
+    if avg:
+        fields["avg_hr"] = avg[0]
+        matched["avg_hr"] = avg[1]
+    else:
+        for m in re.finditer(rf"(\d{{2,3}})[ \t]*{_BPM}", scan_text):
+            v = float(m.group(1))
+            if not (60 <= v <= 230):
+                warnings.append(f"心率 {v:.0f} 不合常理，已忽略")
+                continue
+            if mx and abs(v - mx[0]) < 0.5:
+                continue
+            fields["avg_hr"] = v
+            matched["avg_hr"] = m.group(0).strip()
+            break
 
-    # --- 步频 ---
-    m = find(rf"(\d{{2,3}})[ \t]*{_SPM}")
-    if m:
-        fields["avg_cadence"] = float(m.group(1))
-        matched["avg_cadence"] = m.group(0).strip()
+    # --- 步频：有的品牌只写「步频 176」不带单位 ---
+    cad = _labeled_number(scan_lines, _CADENCE_LABEL, 120, 240)
+    if cad is None:
+        m = re.search(rf"(\d{{2,3}})[ \t]*{_SPM}", scan_text, re.IGNORECASE)
+        if m and 120 <= float(m.group(1)) <= 240:
+            cad = (float(m.group(1)), m.group(0).strip())
+    if cad:
+        fields["avg_cadence"] = cad[0]
+        matched["avg_cadence"] = cad[1]
+
+    # --- 累计爬升 ---
+    elev = _labeled_number(scan_lines, _ELEV_LABEL, 1, 5000)
+    if elev:
+        fields["elevation_gain_m"] = round(elev[0], 1)
+        matched["elevation_gain_m"] = elev[1]
 
     # --- 步幅 ---
     m = find(rf"(\d\.\d{{1,2}})[ \t]*{_M}\b")
@@ -274,8 +419,8 @@ def parse_activity_text(raw: str) -> dict:
         matched["rpe"] = m3.group(0).strip()
 
     # --- 名称：第一行若有中文/字母且不像数值行，当标题 ---
-    for ln in lines[:3]:
-        if _looks_like_data_line(ln):
+    for ln in scan_lines[:3]:
+        if _looks_like_data_line(ln) or _DATE_YMD.search(ln) or _DATE_MD.search(ln):
             continue
         if not re.fullmatch(r"[\d:.'\",]+", ln):
             fields["name"] = ln[:40]

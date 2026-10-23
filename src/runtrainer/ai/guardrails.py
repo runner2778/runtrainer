@@ -35,6 +35,18 @@ CAP_R_KM = 8.0
 CAP_T_MIN = 50.0
 CAP_M_KM = 32.0
 
+# 时长护栏：单课 10 分钟以下没有训练意义，5 小时以上多为 AI 把秒/分钟搞混。
+# 另外类型不变时相对原时长限制在 ±30%，与距离口径一致——AI 常把「90 分钟
+# 压到 60 分钟」顺手写成「压到 6 分钟」这种量级错误。
+DUR_MIN_MIN = 10.0
+DUR_MAX_MIN = 300.0
+DUR_CHANGE_RATIO = 0.30
+
+# modify/decrease 只允许改内容，不允许连带改「哪天哪一场」：日期由 shift 管、
+# 时段由 add_easy 管。弱模型把 date/slot 塞进 changes 时若照抄落地，课表会
+# 在用户看不到的地方被挪走（week_index 还停在旧周）。
+PLACEMENT_KEYS = ("date", "slot")
+
 
 @dataclass
 class GuardContext:
@@ -224,7 +236,11 @@ def _apply(item, suggestion, state: _State, ctx: GuardContext, log: list[str], i
         if changes is None:
             out["changes"] = {"distance_km": round(new, 1)}
         else:
-            out["changes"] = dict(changes.model_dump(exclude_none=True), distance_km=round(new, 1))
+            body = {k: v for k, v in changes.model_dump(exclude_none=True).items()
+                    if k not in PLACEMENT_KEYS}
+            if len(body) < len(changes.model_dump(exclude_none=True)):
+                log.append(f"调整#{idx} 降量调整携带 date/slot，已忽略（挪课请用 shift）")
+            out["changes"] = dict(body, distance_km=round(new, 1))
         return out
 
     if action == "modify":
@@ -235,6 +251,8 @@ def _apply(item, suggestion, state: _State, ctx: GuardContext, log: list[str], i
         dist = old
         dur = old_dur
         if changes:
+            if changes.date or changes.slot is not None:
+                log.append(f"调整#{idx} modify 携带 date/slot，已忽略（挪课请用 shift）")
             if changes.kind and changes.kind in VALID_KINDS:
                 kind = changes.kind
             elif changes.kind:
@@ -254,6 +272,18 @@ def _apply(item, suggestion, state: _State, ctx: GuardContext, log: list[str], i
                     log.append(f"调整#{idx} 距离降幅超 30%，钳制为 {dist:.1f}km")
             if changes.duration_min is not None:
                 dur = float(changes.duration_min)
+                hi = DUR_MAX_MIN
+                lo = DUR_MIN_MIN
+                if kind == workout["kind"] and old_dur > 0:
+                    # 类型不变时才谈「相对原时长」：换类型的课本来就不是同一场
+                    lo = max(lo, old_dur * (1 - DUR_CHANGE_RATIO))
+                    hi = min(hi, old_dur * (1 + DUR_CHANGE_RATIO))
+                if dur < lo:
+                    log.append(f"调整#{idx} 时长 {dur:g} 分钟低于下限，钳制为 {lo:g} 分钟")
+                    dur = lo
+                elif dur > hi:
+                    log.append(f"调整#{idx} 时长 {dur:g} 分钟超上限，钳制为 {hi:g} 分钟")
+                    dur = hi
         if taper and not (kind in ("E", "RECOVERY") or (kind == "LR" and zone == "E")):
             if not ctx.force:
                 log.append(f"调整#{idx} 赛前 14 天不可改为 {kind}，被丢弃")

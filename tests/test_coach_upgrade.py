@@ -7,6 +7,7 @@ from datetime import date, datetime, time, timedelta
 import pytest
 
 from runtrainer.ai import prompt_builder
+from runtrainer.ai.contracts import ChatOutput
 from runtrainer.domain import athlete_model, stimulus
 from runtrainer.domain import today_decision as td
 from runtrainer.services import coach_service, plan_service
@@ -275,6 +276,17 @@ class TestAthleteModel:
         assert dr["median_bpm"] == pytest.approx(10.0, abs=0.5)
         assert dr["by_duration"]["40-60"]["median"] == pytest.approx(10.0, abs=0.5)
 
+    def test_describe_handles_open_ended_duration_bucket(self):
+        # 真实故障：90 分钟以上的桶标签是「90+」，describe 里 int("90+") 直接崩，
+        # 教练页/快照/自动分析全线报错
+        model = {"drift": {"n": 2, "median_bpm": 8.0, "by_duration": {
+            "90+": {"median": 8.0, "n": 2},
+            "40-60": {"median": 6.0, "n": 2},
+        }}}
+        lines = athlete_model.describe(model)
+        seg = next(l for l in lines if "心率漂移" in l)
+        assert seg.index("40-60") < seg.index("90+")
+
 
 # ---------------------------------------------------------------------------
 # 提示词新块
@@ -396,3 +408,167 @@ class TestCoachWiring:
         dec = r["data"]["today_decision"]
         assert dec["date"] == d.isoformat()
         assert dec["verdict"] in td.VERDICT_LABELS
+
+
+# ---------------------------------------------------------------------------
+# 聊天质量门控（2026-10 教练拟人化增强）
+# ---------------------------------------------------------------------------
+
+class TestChatGuard:
+    """真实对话暴露的三类硬伤：数字方向说反、无视质疑、无调整却挂批准话术。"""
+
+    def test_contradiction_catches_real_bug(self):
+        # 真实病句：64.6 明明大于 36.1，却写「远低于」
+        bad = "本周实际跑量 64.6km 远低于计划 36.1km，需要补量。"
+        assert coach_service._reply_contradiction(bad) == "64.6km 远低于计划 36.1km"
+
+    def test_contradiction_accepts_correct_direction(self):
+        ok = ("本周实际跑量 30.5km 低于计划 40km；上周实际 45km 高于计划 42km；"
+              "昨晚睡眠 5.7 小时，低于目标 8 小时。")
+        assert coach_service._reply_contradiction(ok) is None
+
+    def test_contradiction_ignores_pace_and_mixed_units(self):
+        # 配速是「数字越小越快」，不属于本规则的比较对象；单位不同不比较
+        txt = "配速 4:27/km 比计划 4:48/km 快；实际 12km 低于计划 60 分钟。"
+        assert coach_service._reply_contradiction(txt) is None
+
+    def test_strip_approval_line_only_when_no_adjustments(self):
+        r = "今天力量课强度不大，注意动作标准。\n\n请确认后点批准生效"
+        assert coach_service._strip_approval_line(r) == "今天力量课强度不大，注意动作标准。"
+        assert coach_service._strip_approval_line("就这样跑，加油！") == "就这样跑，加油！"
+
+    def test_ask_standard(self):
+        assert coach_service._ask_standard("半马二级是什么水平")
+        assert coach_service._ask_standard("大众选手等级标准怎么算")
+        assert coach_service._ask_standard("国家纪录是多少")
+        assert not coach_service._ask_standard("今天适合跑间歇吗")
+        assert not coach_service._ask_standard("我现在的 VDOT 是多少")
+
+    def test_time_to_seconds(self):
+        t = coach_service._time_to_seconds
+        assert t("1:17:30") == 4650
+        assert t("1小时17分") == 4620
+        assert t("1：17：30") == 4650
+        assert t("77分") is None or t("77分") == 4620
+        # 裸「分:秒」按成绩口径读成时:分（4:30 即 4 小时 30 分）——这条只服务标准值比对
+        assert t("4:30") == 16200
+        assert t("abc") is None
+
+    def test_standard_claim_detection(self):
+        refs = prompt_builder.level_standard_times()
+        assert "1:17:30" in refs
+        # 实测复现的两次编造：括号式与系词式
+        assert coach_service._standard_claim("距离半马二级（1小时20分）还差一些", refs)
+        assert coach_service._standard_claim("半马二级是 1:30，你已达标", refs)
+        # 训练者本人提供的标准表里的数值，引用不算编造（含四舍五入到分钟）
+        assert coach_service._standard_claim("半马二级是 1:17:30", refs) is None
+        assert coach_service._standard_claim("半马二级（1小时17分）", refs) is None
+        # 转述训练者给的值、以及有据可查的自身纪录，都不算编造
+        assert coach_service._standard_claim("按你说的二级 1:17，你其实已经达到了", refs) is None
+        assert coach_service._standard_claim("你的 10K 纪录是 35:38", refs) is None
+        assert coach_service._standard_claim("今天跑 12km，配速 4:30", refs) is None
+
+    def test_standard_claim_catches_wrong_level_pairing(self):
+        refs = prompt_builder.level_standard_times()
+        # 实测复现：数值取自表里的一级，却挂在二级头上
+        assert coach_service._standard_claim("半马二级（一级运动员）是 1:11:30", refs)
+        # 实测复现的原句式（被质疑后重新核对时又写了一遍）
+        assert coach_service._standard_claim("我核对了一下：半马二级的标准是 1:30。", refs)
+        # 原样复述自己上一条（句首有「我刚才说」）→ 引述，不算新断言
+        assert coach_service._standard_claim(
+            "我刚才说冲击半马二级（1:30以内）理论上可行，但难度很大。", refs) is None
+        # 正确的等级/数值配对全部放行
+        assert coach_service._standard_claim("半马一级运动员是 1:11:30，二级是 1:17:30", refs) is None
+        assert coach_service._standard_claim("半马二级运动员是 1小时17分30秒", refs) is None
+        assert coach_service._standard_claim("国际级运动健将是 1:02:50", refs) is None
+
+    def test_nudge_standard_claim_gate(self):
+        out = ChatOutput(reply="你现在的半马成绩约 1:25，距离半马二级（1小时20分）还差 5 分钟。")
+        n = coach_service._chat_answer_nudge("半马二级是什么水平", out)
+        assert n and "标准成绩" in n
+        # 引用训练者提供的标准表 → 不拦
+        ok = ChatOutput(reply="半马二级是 1:17:30，你现在的 1:25 还差 7 分半。")
+        assert coach_service._chat_answer_nudge("半马二级是什么水平", ok) is None
+        # 有联网检索结果时不拦（可以引用检索到的数值）
+        assert coach_service._chat_answer_nudge("半马二级是什么水平", out, web=True) is None
+        # 问的不是标准问题时，同一句话不触发本门控
+        n2 = coach_service._chat_answer_nudge("我今天跑得怎么样", out)
+        assert not (n2 and "标准成绩" in n2)
+
+    def test_nudge_challenge_gate(self):
+        out = ChatOutput(reply="今天建议跑 10×400m 间歇，配速 3:07。")
+        n = coach_service._chat_answer_nudge("你在乱说啥", out)
+        assert n and "质疑" in n
+        # 已在复述+核对+表态 → 放行
+        out2 = ChatOutput(reply="我刚才说半马二级是 1:30，是我记错了，正确的是你给的那个值。")
+        assert coach_service._chat_answer_nudge("你在乱说啥", out2) is None
+
+    def test_standard_claim_fires_on_challenge(self):
+        # 实测复现：被质疑后重新核对，又把同一个错值当结论重复一遍
+        out = ChatOutput(reply="我刚才说：距离二级还有约 14 分钟的差距。我核对了一下："
+                               "半马二级的标准是 1:30。1:16 比 1:30 快，是你已经超过了。")
+        n = coach_service._chat_answer_nudge("你在乱说啥", out)
+        assert n and "标准成绩" in n
+        # 复述旧错并当场更正 → 不算断言，放行
+        quoted = ChatOutput(reply="我刚才说半马二级（1:30以内），是我记错了，正确的是 1:17:30。")
+        assert coach_service._chat_answer_nudge("你在乱说啥", quoted) is None
+
+    def test_is_greeting(self):
+        assert coach_service._is_greeting("你好")
+        assert coach_service._is_greeting("您好！")
+        assert coach_service._is_greeting("Hi")
+        assert not coach_service._is_greeting("你好，帮我看看今天该跑什么")
+        assert not coach_service._is_greeting("今天跑吗")
+
+    def test_nudge_greeting_gate(self):
+        dump = ChatOutput(reply="你好！" + "今天跑了两次，明天力量训练。周三长距离 16km。" * 8)
+        n = coach_service._chat_answer_nudge("你好", dump)
+        assert n and "打了个招呼" in n
+        short = ChatOutput(reply="你好，今天状态不错，明天是力量课，记得去练。")
+        assert coach_service._chat_answer_nudge("你好", short) is None
+
+    def test_standard_table_injected_when_history_mentions_it(self):
+        # 被质疑时要摆出标准表，否则重新核对又一次凭记忆编
+        hist = [{"role": "coach", "content": "半马二级（1:30以内）理论上可行", "kind": "chat"}]
+        p = prompt_builder.build_chat(
+            {"today": "2026-10-14", "user_note": "你在乱说啥", "ask_standard": False}, hist)
+        assert "【等级标准参考" in p["user"] and "1:17:30" in p["user"]
+        # 聊天记录里没提标准就不注入
+        p2 = prompt_builder.build_chat(
+            {"today": "2026-10-14", "user_note": "你好", "ask_standard": False},
+            [{"role": "coach", "content": "明天休息，早点睡。", "kind": "chat"}])
+        assert "【等级标准参考" not in p2["user"]
+
+    def test_nudge_contradiction_gate(self):
+        out = ChatOutput(reply="本周实际跑量 64.6km 远低于计划 36.1km。")
+        n = coach_service._chat_answer_nudge("我这周跑得怎么样", out)
+        assert n and "方向相反" in n
+
+    def test_nudge_merges_multiple_gates(self):
+        out = ChatOutput(reply="你的半马水平大概能跑到 1:16 吧。", user_requested=False,
+                         adjustments=[])
+        n = coach_service._chat_answer_nudge("你确定吗？我想把明天的课改成轻松跑", out)
+        assert n and "质疑" in n and "调整课表" in n
+
+    def test_prompt_has_no_boss_metaphor(self):
+        p = prompt_builder.CHAT_SYSTEM_PROMPT
+        assert "训练者是老板" not in p
+        assert "不用老板、兄弟" in p
+        assert "事实纪律" in p and "核对方向" in p and "零基础" in p
+
+    def test_standard_table_injected_when_asked(self):
+        ctx = {"today": "2026-10-14", "user_note": "半马二级是什么水平",
+               "ask_standard": True}
+        p = prompt_builder.build_chat(ctx, [])
+        assert "【等级标准参考" in p["user"]
+        assert "1:17:30" in p["user"]
+        assert "记不准" in p["user"]
+        # 有联网结果时走引用路线，不再塞本地标准表
+        p2 = prompt_builder.build_chat(ctx, [],
+                                       web=[{"title": "x", "link": "y", "content": "z"}])
+        assert "【等级标准参考" not in p2["user"]
+        # 没问标准的问题不注入这张表（省 token）
+        p3 = prompt_builder.build_chat(
+            {"today": "2026-10-14", "user_note": "今天该跑什么", "ask_standard": False},
+            [])
+        assert "【等级标准参考" not in p3["user"]

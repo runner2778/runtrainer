@@ -16,14 +16,13 @@ from .workout_analysis import HR_ZONE_KINDS
 VDOT_MIN, VDOT_MAX = 30, 85      # 矩阵范围（覆盖业余到高水平，Daniels 表同量级）
 VDOT_DEFAULT = 40.0              # 没有任何估计可用时的中性档位（入门跑者量级）
 
-# 配速区间 → 储备心率带（%HRR）。对应关系是「用途」层面的：恢复跑配恢复带、
-# 轻松跑配低有氧带……不是逐点换算——同一个动作在不同个体/疲劳/天气下心率会
-# 整档漂移，这里给的只是带的范围。所有边界都取自 HR_ZONE_KINDS，未新造数字。
-# 阈值/摄氧两区天然横跨两条 HR 带（T1=78%HRR 与 T=88%HRR 两个锚点分别落在
-# 高有氧带与阈值带里），故按「取并集」展示，不硬塞进一条带。
+# 配速区间 → 储备心率带（%HRR）。对应关系是「用途」层面的：E 档覆盖恢复跑与
+# 轻松跑两种用途，所以同时落在恢复带与轻松带……不是逐点换算——同一个动作在不同
+# 个体/疲劳/天气下心率会整档漂移，这里给的只是带的范围。所有边界都取自
+# HR_ZONE_KINDS，未新造数字。阈值/摄氧两区天然横跨两条 HR 带（T1=78%HRR 与
+# T=88%HRR 两个锚点分别落在高有氧带与阈值带里），故按「取并集」展示，不硬塞进一条带。
 ZONE_HR_BANDS: dict[str, tuple[str, ...]] = {
-    "recovery": ("recovery",),
-    "easy": ("easy",),
+    "easy": ("recovery", "easy"),
     "aerobic": ("aerobic",),
     "threshold": ("high_aerobic", "tempo"),
     "vo2max": ("tempo", "anaerobic"),
@@ -34,22 +33,23 @@ _HR_BY_KEY = {k: (lo, hi, name) for k, lo, hi, name in HR_ZONE_KINDS}
 # 各区典型课：键指向 workout_catalog 里真实存在的模板（tests 会校验键存在），
 # 展示时取模板自己的名字与说明，不重写文案。顺序＝展示顺序，挑最常用的两三个。
 ZONE_SESSION_KEYS: dict[str, tuple[str, ...]] = {
-    "recovery": ("rec30", "rec35"),
-    "easy": ("e40", "e50", "st45"),
+    "easy": ("e40", "e50", "rec30", "st45"),
     "aerobic": ("lr_m", "tuneup"),          # M 配速在本应用主要来自长距离 M 段与测试跑
     "threshold": ("t2x10", "t20", "t2x12"),
     "vo2max": ("i5x1000", "i4x1200"),
     "anaerobic": ("r8x200", "r6x400"),
 }
 
-# 单值配速锚点（标记字母 → %VDOT → 名称）。这些 % 就是 vdot 模块里的校准锚，
-# 不在这里重新定义；「哪个锚属于哪一区」由 % 落在区间内自然决定（见 anchors）。
+# 单值配速锚点（标记 → 所属配速区 → 名称）。配速本身在 vdot.anchor_values()：
+# M 用全马等效配速、R 用「I 配速快 15 秒/公里」（对齐原表那两列），T1/T/I 用固定
+# %锚。归属写死而不是按 % 反查——原书有氧带 75–84% 与阈值带 83–88% 本来就重叠，
+# 高档位的 M 锚（VDOT 85 反推 84.0%）会被 % 判进阈值区。
 SINGLE_ANCHORS = (
-    ("M", vd.M_PCT, "M 马拉松配速"),
-    ("T1", vd.LT1_PCT, "T1 巡航阈（双阈值日上午段）"),
-    ("T", vd.T_PCT, "T 乳酸阈 LT2"),
-    ("I", vd.I_PCT, "I 间歇"),
-    ("R", vd.R_PCT, "R 重复"),
+    ("M", "aerobic", "M 马拉松配速"),
+    ("T1", "threshold", "T1 巡航阈（双阈值日上午段）"),
+    ("T", "threshold", "T 乳酸阈 LT2"),
+    ("I", "vo2max", "I 间歇"),
+    ("R", "anaerobic", "R 重复"),
 )
 
 
@@ -99,29 +99,15 @@ def typical_workouts(zone_key: str) -> list[dict]:
     return out
 
 
-def _anchor_owner(pct: float) -> str | None:
-    """单值锚点归属哪个配速区：取最后一个下界严格小于它的区。
-
-    M(0.82) 正好是 aerobic 的上界、又是 threshold 的下界，两边都「包含」它。
-    用严格小于比较，就把落在区界上的锚点归给**较慢的那一区**（它在那里是快
-    端锚点）：M→有氧跑、T1/T→阈值、I→最大摄氧量、R→无氧冲刺，每个锚点在
-    表里只出现一次。若某锚点比所有区下界都小，归首区。
-    """
-    owner = None
-    for z in vd.PACE_ZONES:
-        if z["pct_lo"] < pct:
-            owner = z["key"]
-    return owner if owner is not None else vd.PACE_ZONES[0]["key"]
-
-
 def anchors_for(vdot: float) -> dict[str, list[dict]]:
-    """按区归好的单值锚点：{区key: [{mark, label, pace_s_km}, ...]}。"""
+    """按区归好的单值锚点：{区key: [{mark, label, pace_s_km, pct}, ...]}。"""
+    vals = vd.anchor_values(vdot)
     out: dict[str, list[dict]] = {}
-    for mark, pct, label in SINGLE_ANCHORS:
-        key = _anchor_owner(pct)
-        if key:
-            out.setdefault(key, []).append(
-                {"mark": mark, "label": label, "pace_s_km": round(vd.pace_s_km(vdot, pct))})
+    for mark, key, label in SINGLE_ANCHORS:
+        v = vals[mark]
+        out.setdefault(key, []).append(
+            {"mark": mark, "label": label,
+             "pace_s_km": round(v["pace_s_km"]), "pct": round(v["pct"], 4)})
     return out
 
 

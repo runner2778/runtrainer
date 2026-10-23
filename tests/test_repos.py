@@ -1,4 +1,6 @@
 """M0：数据库迁移与 repos 读写测试。"""
+import json
+
 import pytest
 
 from runtrainer.db import database
@@ -112,6 +114,47 @@ class TestPlan:
         assert w2["status"] == "completed"
         assert w2["completed_activity_id"] == 9
 
+    def test_replace_active_plan_supersedes_old(self):
+        """新计划落库与旧计划归档在同一事务里：不会出现「没有 active 计划」。"""
+        goal_repo.create_goal({"distance_m": 42195, "race_date": "2026-11-15"})
+        old = self._mk_plan()
+        new = plan_repo.replace_active_plan({
+            "goal_id": 1, "start_date": "2026-10-01", "race_date": "2026-12-20",
+            "total_weeks": 12, "phase_weeks": {"base": 4}, "vdot": 50.0,
+            "base_weekly_km": 45, "peak_weekly_km": 75, "run_days": 5,
+            "long_run_weekday": 6, "engine_version": "1.0.0",
+        }, [{"date": "2026-10-01", "week_index": 0, "phase": "base", "kind": "E",
+             "title": "轻松跑", "distance_km": 8}])
+        assert plan_repo.get_plan(old["id"])["status"] == "superseded"
+        assert plan_repo.get_active_plan()["id"] == new["id"]
+        assert len(plan_repo.get_workouts(new["id"])) == 1
+
+    def test_replace_active_plan_keeps_old_on_failure(self):
+        """课表写入失败时整笔回滚，旧 active 计划仍是 active。"""
+        goal_repo.create_goal({"distance_m": 42195, "race_date": "2026-11-15"})
+        old = self._mk_plan()
+        with pytest.raises(Exception):
+            plan_repo.replace_active_plan({
+                "goal_id": 1, "start_date": "2026-10-01", "race_date": "2026-12-20",
+                "total_weeks": 12, "phase_weeks": {}, "vdot": 50.0,
+                "base_weekly_km": 45, "peak_weekly_km": 75, "run_days": 5,
+                "long_run_weekday": 6, "engine_version": "1.0.0",
+            }, [{"date": None}])          # date NOT NULL → 约束失败
+        assert plan_repo.get_active_plan()["id"] == old["id"]
+
+    def test_link_completed_activity_fills_only_empty(self):
+        """自动配对只填空值：已有手动的课不被覆盖，跳过的课不配对。"""
+        goal_repo.create_goal({"distance_m": 42195, "race_date": "2026-11-15"})
+        plan = self._mk_plan()
+        w = plan_repo.get_workout_by_date(plan["id"], "2026-09-04")
+        assert plan_repo.link_completed_activity(w["id"], 7) is True
+        assert plan_repo.get_workout(w["id"])["completed_activity_id"] == 7
+        assert plan_repo.link_completed_activity(w["id"], 8) is False
+        assert plan_repo.get_workout(w["id"])["completed_activity_id"] == 7
+        w2 = plan_repo.get_workout_by_date(plan["id"], "2026-09-05")
+        plan_repo.set_workout_status(w2["id"], "skipped")
+        assert plan_repo.link_completed_activity(w2["id"], 9) is False
+
 
 class TestActivity:
     def test_dedupe_upsert(self):
@@ -133,6 +176,53 @@ class TestActivity:
         # 全量覆盖
         activity_repo.save_samples(aid, [(0, 99, 2.0, 165, 9)])
         assert len(activity_repo.get_samples(aid)) == 1
+
+    def test_list_sync_must_not_clear_samples_flag(self):
+        """列表同步带的 has_samples=0 不能冲掉已回填的 1（迁移 0014 的病根）。"""
+        aid, _ = activity_repo.upsert_activity(_activity())
+        activity_repo.save_samples(aid, [(0, 100, 2.5, 170, 10)])
+        assert activity_repo.get_activity(aid)["has_samples"] == 1
+        # 列表概要路径：整行重写，其中 has_samples 是「不知道」的 0
+        activity_repo.upsert_activity(_activity(name="绍兴市 跑步", has_samples=0))
+        assert activity_repo.get_activity(aid)["has_samples"] == 1
+        # 手动编辑路径：字段白名单里根本没有这个键（None）
+        activity_repo.upsert_activity(_activity(name="手改", has_samples=None))
+        assert activity_repo.get_activity(aid)["has_samples"] == 1
+        # 采样真实被清空 → 标志该跟着回落
+        activity_repo.save_samples(aid, [])
+        assert activity_repo.get_activity(aid)["has_samples"] == 0
+
+    def test_detail_backfill_may_raise_samples_flag(self):
+        """详情回填带 1 进来要照收（新建时也一样）。"""
+        aid, _ = activity_repo.upsert_activity(_activity())
+        activity_repo.upsert_activity(_activity(has_samples=1))
+        assert activity_repo.get_activity(aid)["has_samples"] == 1
+        aid2, created = activity_repo.upsert_activity(
+            _activity(external_id="new1", has_samples=1))
+        assert created is True and activity_repo.get_activity(aid2)["has_samples"] == 1
+        aid3, _ = activity_repo.upsert_activity(_activity(external_id="new2"))
+        assert activity_repo.get_activity(aid3)["has_samples"] == 0
+
+    def test_same_run_from_another_source_is_merged(self):
+        """佳明同步 + FIT 导入各存一条同一次跑步，会让跑量/ACWR 翻倍。"""
+        aid, _ = activity_repo.upsert_activity(_activity())
+        aid2, created = activity_repo.upsert_activity(
+            _activity(source="garmin", external_id="g-1", start_ts=1725400060))
+        assert created is False and aid2 == aid
+        assert activity_repo.count_activities() == 1
+
+    def test_same_source_records_are_not_merged(self):
+        """同来源的不同 external_id 是数据源自己认定的两场活动，不替它合并。"""
+        activity_repo.upsert_activity(_activity())
+        _, created = activity_repo.upsert_activity(_activity(external_id="fit-2"))
+        assert created is True
+        assert activity_repo.count_activities() == 2
+
+    def test_different_distance_is_not_merged_across_sources(self):
+        activity_repo.upsert_activity(_activity())
+        _, created = activity_repo.upsert_activity(
+            _activity(source="garmin", external_id="g-2", distance_m=20000))
+        assert created is True
 
 
 class TestHealth:
@@ -189,6 +279,18 @@ class TestSyncAndKv:
         assert s["last_error"] == "登录失败"
         assert s["meta_json"] == '{"cursor_ts": 111}'  # 失败不推进游标
         assert s["last_sync_ts"] >= ts  # 尝试时间刷新
+
+    def test_merge_sync_meta_keeps_other_keys(self):
+        """只改 meta 的指定键：同步线程与分析线程各自写各自的游标，互不抹掉。"""
+        sync_repo.set_sync_state("garmin", {"cursor_ts": 111, "last_health_date": "2026-10-01"})
+        sync_repo.record_sync_error("garmin", "超时")
+        sync_repo.merge_sync_meta("garmin", {"last_analysis_act_ts": 222},
+                                  clear_keys=("last_health_date",))
+        s = sync_repo.get_sync_state("garmin")
+        meta = json.loads(s["meta_json"])
+        assert meta == {"cursor_ts": 111, "last_analysis_act_ts": 222}
+        assert s["last_error"] is None       # 合并成功即清错误
+        assert s["last_sync_ts"] is not None
 
     def test_kv(self):
         assert kv_repo.get_setting("theme") is None

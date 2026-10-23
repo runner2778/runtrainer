@@ -5,10 +5,11 @@
 「后端做完了但 web/mobile 不存在」是这套功能最容易悄悄回归的地方。
 """
 import http.client
+import types
 
 import pytest
 
-from runtrainer import config
+from runtrainer import companion, config
 from runtrainer.api.bridge import Api
 from runtrainer.companion.server import CompanionServer
 from runtrainer.services import settings_service
@@ -98,6 +99,65 @@ def test_reset_pin_rotates(fake_keyring, fake):
     second = Api().reset_companion_pin()["data"]["pin"]
     assert second != first and len(second) == 6
     assert settings_service.get_companion_pin() == second
+
+
+# ---- 伴侣屏地址列表 ----
+
+class _FakeSock:
+    def __init__(self, ip, boom):
+        self._ip = ip
+        self._boom = boom
+
+    def connect(self, addr):
+        if self._boom:
+            raise OSError("network unreachable")
+
+    def getsockname(self):
+        return (self._ip, 5555)
+
+    def close(self):
+        pass
+
+
+def _fake_socket_mod(ip=None, boom=False, addrinfo=None):
+    def sock_factory(*a, **k):
+        return _FakeSock(ip, boom)
+
+    def gai(*a, **k):
+        if addrinfo is None:
+            raise AssertionError("默认出接口可用时不该回退去枚举网卡")
+        return [(2, 1, 6, "", (one, 0)) for one in addrinfo]
+
+    return types.SimpleNamespace(AF_INET=2, SOCK_DGRAM=2,
+                                 socket=sock_factory, getaddrinfo=gai,
+                                 gethostname=lambda: "fakehost")
+
+
+def test_lan_ips_only_default_route(monkeypatch):
+    """默认出接口取得到就只给这一个地址。
+
+    用户反馈过「伴侣屏有两个网址，都连不上」——多出来的那个是 getaddrinfo
+    枚举到的虚拟网卡/APIPA 地址，列出来只能让人白试。
+    """
+    monkeypatch.setattr("runtrainer.companion.socket",
+                        _fake_socket_mod(ip="192.168.1.50"))
+    assert companion.lan_ips() == ["192.168.1.50"]
+
+
+def test_lan_ips_fallback_filters_junk(monkeypatch):
+    """取不到默认出接口才回退枚举，并剔掉回环/APIPA/通配，且去重。"""
+    monkeypatch.setattr("runtrainer.companion.socket", _fake_socket_mod(
+        boom=True,
+        addrinfo=["192.168.1.50", "169.254.10.1", "127.0.0.1",
+                  "192.168.1.50", "0.0.0.0"]))
+    assert companion.lan_ips() == ["192.168.1.50"]
+
+
+def test_lan_ips_all_junk_returns_empty(monkeypatch):
+    """只剩垃圾地址时返回空列表（界面提示「没网」比列个连不上的强）。"""
+    monkeypatch.setattr("runtrainer.companion.socket", _fake_socket_mod(
+        boom=True, addrinfo=["169.254.10.1", "127.0.0.1"]))
+    assert companion.lan_ips() == []
 
 
 # ---- 手机页静态资源 ----

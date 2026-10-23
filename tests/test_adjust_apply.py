@@ -99,9 +99,9 @@ def test_modify_to_recovery_force_retitle(apply_target):
     assert w["kind"] == "RECOVERY"
     assert w["title"].startswith("放松跑")
     assert w["segments_json"] is None
-    # 批23：zone 归位 RECOVERY 且配速落恢复带两端，不留旧 T/E 单值
-    assert w["pace_zone"] == "RECOVERY"
-    b = vd.pace_table(55.5)["RECOVERY"]
+    # 恢复课归 E 档（原书不单列恢复跑配速），配速落 E 带两端，不留旧 T/E 单值
+    assert w["pace_zone"] == "E"
+    b = vd.pace_table(55.5)["E"]
     assert w["pace_slow_s_km"] == b["slow_s_km"]
     assert w["pace_fast_s_km"] == b["fast_s_km"]
 

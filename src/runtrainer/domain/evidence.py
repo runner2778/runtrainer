@@ -44,8 +44,8 @@ BEST_EFFORT_SCAN_CAP = 120       # 参与分段扫描的近期跑步上限（防
 # 557 s = 384 m，使 17.06 km 的一次跑步里「最快 15K 分段」反比全程均速还
 # 慢，VDOT 被压到 41.3 而实际约 48）。阈值取 max(固定下限, 5×该活动中位间隔)：
 # 兼顾固定节奏设备与个别稀疏采样的设备。参见 _best_effort_windows_for。
-SAMPLE_GAP_MIN_S = 10.0
-SAMPLE_GAP_MEDIAN_MULT = 5.0
+# 阈值常量在 ability.SAMPLE_GAP_MIN_S / SAMPLE_GAP_MEDIAN_MULT（单一来源；
+# ability 先于 evidence 定义，模块级别名会在循环导入时取不到值，故就地引用）
 
 # 最快分段窗只保留 5K 及以上（1K/3K 窗太短太噪，一场轻松跑里的快 1 公里
 # 不是速度能力证据；与 ability.distance_bests 的段距离集合一致）
@@ -360,10 +360,10 @@ def _best_effort_windows_for(samples: list[dict], dists: tuple,
         if t_prev is not None and t > t_prev:
             gaps.append(t - t_prev)
         t_prev = t
-    gap_limit = SAMPLE_GAP_MIN_S
+    gap_limit = ab.SAMPLE_GAP_MIN_S
     if gaps:
         med = sorted(gaps)[len(gaps) // 2]
-        gap_limit = max(gap_limit, SAMPLE_GAP_MEDIAN_MULT * med)
+        gap_limit = max(gap_limit, ab.SAMPLE_GAP_MEDIAN_MULT * med)
     pd = [0.0] * (n + 1)
     pt = [0.0] * (n + 1)
     ph = [0.0] * (n + 1)

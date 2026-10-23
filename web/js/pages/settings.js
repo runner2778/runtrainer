@@ -1,4 +1,8 @@
 import { call, tryCall } from '../api.js';
+import { COLOR_KEYS, COLOR_LABELS, normalizeSkin, makeSkinId, validateSkin,
+         loadImageFile, extractPalette, paletteToTheme,
+         FRAME_DEFAULT, FRAME_ZOOM_MIN, FRAME_ZOOM_MAX, normalizeFrame,
+         frameGeometry, frameCropRect, panBy, paletteFromRegion } from '../theme.js';
 
 const HTML = `
 <div class="grid cols-2">
@@ -178,7 +182,7 @@ const HTML = `
 
     <div class="card">
       <h2>外观与开发者选项</h2>
-      <div class="form-row"><label>主题</label>
+      <div class="form-row"><label>基础主题</label>
         <select x-model="theme" @change="saveTheme()">
           <option value="system">跟随系统</option>
           <option value="light">亮色</option>
@@ -191,6 +195,117 @@ const HTML = `
           <span>Mock 模式（用样例数据替代 Garmin / DeepSeek，便于演示开发）</span>
         </label>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>主题皮肤</h2>
+      <p class="muted" style="margin:0 0 10px">上传一张图片作背景并自动取色，或手动调色，命名保存为自己的皮肤；可导出/导入分享。</p>
+
+      <template x-if="$store.app.skins.length">
+        <div class="skin-list">
+          <template x-for="s in $store.app.skins" :key="s.id">
+            <div class="skin-item" :class="{ active: s.id === $store.app.activeSkin }">
+              <div class="skin-swatches">
+                <span class="sw" :style="'background:' + s.colors.accent"></span>
+                <span class="sw" :style="'background:' + s.colors.bg"></span>
+                <span class="sw" :style="'background:' + s.colors['bg-card']"></span>
+                <span class="sw" :style="'background:' + s.colors.text"></span>
+              </div>
+              <span class="skin-name" x-text="s.name"></span>
+              <button class="btn small" @click="applySkin(s.id)">应用</button>
+              <button class="btn small" @click="editSkin(s)">编辑</button>
+              <button class="btn small" @click="exportSkin(s)">导出</button>
+              <button class="btn small" @click="deleteSkin(s.id)">删除</button>
+            </div>
+          </template>
+        </div>
+      </template>
+      <p class="muted" x-show="!$store.app.skins.length" style="margin:0 0 10px">还没有自定义皮肤。</p>
+
+      <div class="flex gap8">
+        <button class="btn primary" @click="newSkin()">＋ 新建皮肤</button>
+        <button class="btn" @click="importSkinClick()">导入皮肤</button>
+      </div>
+      <input type="file" accept=".json,application/json" x-ref="skinFile" style="display:none" @change="onSkinFile($event)">
+
+      <template x-if="skinEditor">
+        <div class="skin-editor">
+          <h3 x-text="skinIsNew() ? '新建皮肤' : '编辑皮肤'"></h3>
+          <div class="form-row"><label>皮肤名称</label><input x-model="skinEditor.name"></div>
+
+          <div class="form-row">
+            <label>背景壁纸</label>
+            <div class="flex gap8">
+              <button class="btn small" @click="$refs.bgFile.click()">上传图片（背景 + 自动取色）</button>
+              <button class="btn small" x-show="skinEditor.background" @click="removeBackground()">移除背景</button>
+            </div>
+            <input type="file" accept="image/*" x-ref="bgFile" style="display:none" @change="pickBackground($event)">
+          </div>
+          <div class="form-row" x-show="skinEditor.background">
+            <label>遮罩强度 <span x-text="Math.round(skinEditor.overlay * 100) + '%'"></span></label>
+            <input type="range" min="0.2" max="1" step="0.01" x-model="skinEditor.overlay" @input="previewSkin()">
+          </div>
+
+          <div class="form-row" x-show="skinEditor.background">
+            <label>取景与缩放 <span class="muted" x-text="frameLabel()"></span></label>
+            <div class="frame-box" x-ref="frameBox" :style="frameBoxStyle()"
+                 @pointerdown="frameDown($event)" @pointermove="frameMove($event)"
+                 @pointerup="frameUp($event)" @pointercancel="frameUp($event)"
+                 @wheel.prevent="frameWheel($event)" @dblclick="frameCenter()">
+              <span class="frame-tag" x-text="frameDragging ? '拖动中…' : '拖动取景 · 滚轮缩放 · 双击居中'"></span>
+            </div>
+            <input type="range" :min="zoomMin" :max="zoomMax" step="0.01"
+                   x-model.number="skinEditor.frame.zoom" @input="previewSkin()">
+            <div class="flex gap8" style="margin-top:6px">
+              <button class="btn small" @click="frameFill()">铺满（100%）</button>
+              <button class="btn small" @click="frameCenter()">居中</button>
+              <button class="btn small" @click="framePickFromRegion()">按取景范围重新取色</button>
+            </div>
+            <p class="muted" style="margin:6px 0 0">
+              框里就是壁纸在窗口里的实际取景（比例与窗口一致）。放大超过 100% 才能拖动选择看哪一块；
+              小于 100% 整张变小、四周露出底色。
+            </p>
+          </div>
+
+          <div class="form-row">
+            <label>配色（改动即时预览）</label>
+            <div class="color-grid">
+              <template x-for="k in colorKeys" :key="k">
+                <label class="color-cell">
+                  <input type="color" :value="skinEditor.colors[k]" @input="setColor(k, $event.target.value)">
+                  <span x-text="colorLabels[k]"></span>
+                </label>
+              </template>
+            </div>
+          </div>
+
+          <div class="form-row"><label>圆角</label>
+            <select x-model="skinEditor.layout.radius" @change="previewSkin()">
+              <option value="mech">机械直角</option>
+              <option value="round">圆润</option>
+            </select>
+          </div>
+          <div class="form-row"><label>侧栏宽度</label>
+            <select x-model="skinEditor.layout.sidebar" @change="previewSkin()">
+              <option value="compact">紧凑</option>
+              <option value="standard">标准</option>
+              <option value="wide">宽松</option>
+            </select>
+          </div>
+          <div class="form-row"><label>密度</label>
+            <select x-model="skinEditor.layout.density" @change="previewSkin()">
+              <option value="compact">紧凑</option>
+              <option value="normal">标准</option>
+              <option value="comfy">宽松</option>
+            </select>
+          </div>
+
+          <div class="flex gap8">
+            <button class="btn primary" @click="saveSkin()">保存皮肤</button>
+            <button class="btn" @click="cancelSkinEdit()">取消</button>
+          </div>
+        </div>
+      </template>
     </div>
 
     <div class="card">
@@ -254,6 +369,14 @@ export function initSettings() {
     aiKey: '',
     aiModel: 'deepseek-v4-pro',
     theme: 'system',
+    skinEditor: null,   // 正在编辑的皮肤草稿（null = 关闭编辑器）
+    colorKeys: COLOR_KEYS,
+    colorLabels: COLOR_LABELS,
+    zoomMin: FRAME_ZOOM_MIN,
+    zoomMax: FRAME_ZOOM_MAX,
+    frameDragging: false,
+    frameBoxW: 0,       // 取景框实测尺寸（display:none 期间量不到，导航过来再量一次）
+    frameBoxH: 0,
     mockMode: true,
     aiWebSearch: false,
     syncStates: [],
@@ -278,6 +401,8 @@ export function initSettings() {
       this.aiKeys = data.ai_keys || {};
       this.aiModel = data.ai_model;
       this.theme = data.theme;
+      if (Array.isArray(data.theme_skins)) this.$store.app.skins = data.theme_skins.map(normalizeSkin);
+      this.$store.app.activeSkin = data.active_skin || '';
       this.mockMode = data.mock_mode;
       this.aiWebSearch = data.ai_web_search;
       this.syncStates = data.sync_states || [];
@@ -287,7 +412,11 @@ export function initSettings() {
     // 切到设置页时刷新（同步状态/档案可能已变化；也兜底启动时 init 未跑成的情况）。
     // 编辑中（已解锁）不重跑 init：sync-done 会刷新所有页，重跑会把草稿静默
     // 重置回库里的旧模型并重新上锁 → 用户随后点确定的又是旧值
-    async shown() { if (this.aiLocked) await this.init(); },
+    async shown() {
+      if (this.aiLocked) await this.init();
+      // 取景框在页面隐藏时量不到尺寸（display:none → clientWidth 0），切过来补量一次
+      this.$nextTick(() => this.measureFrameBox());
+    },
 
     async pasteInto(field) {
       const { ok, data, error } = await tryCall('read_clipboard');
@@ -444,7 +573,218 @@ export function initSettings() {
     },
     async saveTheme() {
       await tryCall('set_setting', 'theme', this.theme);
+      await tryCall('set_setting', 'active_skin', '');  // 切回基础模式即退出自定义皮肤
       this.$dispatch('theme-changed', { theme: this.theme });
+    },
+    // ---- 主题皮肤 ----
+    skinIsNew() {
+      return !this.skinEditor || !this.$store.app.skins.some((s) => s.id === this.skinEditor.id);
+    },
+    previewSkin() {
+      if (this.skinEditor) this.$store.app.applySkin(this.skinEditor);
+    },
+    setColor(k, v) {
+      this.skinEditor.colors[k] = v;
+      this.previewSkin();
+    },
+    newSkin() {
+      this.skinEditor = normalizeSkin({});
+      this.previewSkin();
+      this.$nextTick(() => this.measureFrameBox());
+    },
+    editSkin(s) {
+      this.skinEditor = normalizeSkin(JSON.parse(JSON.stringify(s)));
+      this.previewSkin();
+      this.$nextTick(() => this.measureFrameBox());
+    },
+    cancelSkinEdit() {
+      this.skinEditor = null;
+      this.$store.app.applyTheme();  // 恢复当前激活皮肤 / 基础模式
+    },
+    async pickBackground(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';  // 允许重复选同一文件
+      if (!file) return;
+      try {
+        const { imageData, dataUrl, width, height } = await loadImageFile(file, { maxEdge: 1920 });
+        const theme = paletteToTheme(extractPalette(imageData));
+        if (theme) {
+          this.skinEditor.mode = theme.mode;
+          this.skinEditor.colors = theme.colors;
+        }
+        this.skinEditor.background = dataUrl;
+        this.skinEditor.bgSize = { w: width, h: height };   // 取景/缩放要按它算 CSS
+        this.skinEditor.frame = { ...FRAME_DEFAULT };       // 换图即回到「铺满居中」
+        this.previewSkin();
+        this.$nextTick(() => this.measureFrameBox());
+        this.$dispatch('toast', { text: '已生成背景与配色，可继续微调或拖框取景' });
+      } catch (e) {
+        this.$dispatch('toast', { text: '图片处理失败: ' + e.message });
+      }
+    },
+    removeBackground() {
+      this.skinEditor.background = '';
+      this.skinEditor.bgSize = null;
+      this.skinEditor.frame = { ...FRAME_DEFAULT };
+      this.previewSkin();
+    },
+    // ---- 取景与缩放 ----
+    // 取景框与窗口同比例，框里看到的裁切就是壁纸的裁切；
+    // 拖动百分比在两处通用（都是「图片 X% 处对齐容器 X% 处」），所以小框拖到哪、壁纸就到哪。
+    measureFrameBox() {
+      const b = this.$refs.frameBox;
+      if (b && b.clientWidth > 0) {
+        this.frameBoxW = b.clientWidth;
+        this.frameBoxH = b.clientHeight;
+      }
+    },
+    frameGeom() {
+      const s = this.skinEditor;
+      if (!s || !s.bgSize || !this.frameBoxW) return null;
+      return frameGeometry(s.frame, this.frameBoxW, this.frameBoxH, s.bgSize.w, s.bgSize.h);
+    },
+    frameBoxStyle() {
+      const s = this.skinEditor;
+      if (!s || !s.background) return '';
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vh = document.documentElement.clientHeight || window.innerHeight;
+      const ar = vw + '/' + vh;
+      const g = this.frameGeom();
+      const img = 'background-image:url(' + JSON.stringify(s.background) + ');';
+      const geo = g
+        ? 'background-size:' + g.backgroundSize + ';background-position:' + g.backgroundPosition + ';'
+        : 'background-size:cover;background-position:center;';  // 还没量到尺寸时=默认取景
+      return 'aspect-ratio:' + ar + ';' + img + geo;
+    },
+    frameLabel() {
+      const f = normalizeFrame(this.skinEditor && this.skinEditor.frame);
+      return Math.round(f.zoom * 100) + '%　横向 ' + Math.round(f.x) + '%　纵向 ' + Math.round(f.y) + '%';
+    },
+    frameFill() {
+      this.skinEditor.frame.zoom = FRAME_DEFAULT.zoom;
+      this.previewSkin();
+    },
+    frameCenter() {
+      this.skinEditor.frame.x = FRAME_DEFAULT.x;
+      this.skinEditor.frame.y = FRAME_DEFAULT.y;
+      this.previewSkin();
+    },
+    frameDown(ev) {
+      if (!this.skinEditor || !this.skinEditor.background) return;
+      this.frameDragging = true;
+      this._dragFrom = { x: ev.clientX, y: ev.clientY };
+      if (ev.target.setPointerCapture) ev.target.setPointerCapture(ev.pointerId);
+    },
+    frameMove(ev) {
+      if (!this.frameDragging || !this._dragFrom || !this.skinEditor) return;
+      const g = this.frameGeom();
+      if (!g) return;
+      const dx = ev.clientX - this._dragFrom.x;
+      const dy = ev.clientY - this._dragFrom.y;
+      this._dragFrom = { x: ev.clientX, y: ev.clientY };
+      const f = panBy(this.skinEditor.frame, dx, dy, g);
+      this.skinEditor.frame.x = f.x;
+      this.skinEditor.frame.y = f.y;
+      this.previewSkin();
+    },
+    frameUp(ev) {
+      this.frameDragging = false;
+      this._dragFrom = null;
+      if (ev && ev.target.releasePointerCapture && ev.pointerId != null) {
+        try { ev.target.releasePointerCapture(ev.pointerId); } catch (e) { /* 指针已释放 */ }
+      }
+    },
+    frameWheel(ev) {
+      const s = this.skinEditor;
+      if (!s || !s.background) return;
+      const step = ev.deltaY < 0 ? 1.06 : 1 / 1.06;
+      s.frame.zoom = normalizeFrame({ zoom: s.frame.zoom * step, x: s.frame.x, y: s.frame.y }).zoom;
+      this.previewSkin();
+    },
+    // 按框里实际看得见的那块重新取色（比如取景只留在天空，就别让地面把主色带偏）
+    async framePickFromRegion() {
+      const s = this.skinEditor;
+      if (!s || !s.background || !s.bgSize) return;
+      const rect = frameCropRect(s.frame,
+        this.frameBoxW || window.innerWidth, this.frameBoxH || window.innerHeight,
+        s.bgSize.w, s.bgSize.h);
+      if (!rect) { this.$dispatch('toast', { text: '取景范围还没准备好' }); return; }
+      try {
+        const theme = paletteToTheme(extractPalette(await paletteFromRegion(s.background, rect)));
+        if (!theme) { this.$dispatch('toast', { text: '这块区域取不到颜色' }); return; }
+        s.mode = theme.mode;
+        s.colors = theme.colors;
+        this.previewSkin();
+        this.$dispatch('toast', { text: '已按取景范围重新取色' });
+      } catch (e) {
+        this.$dispatch('toast', { text: '取色失败: ' + e.message });
+      }
+    },
+    async applySkin(id) {
+      this.$store.app.setActiveSkin(id);
+      await tryCall('set_setting', 'active_skin', id);
+    },
+    async saveSkin() {
+      const name = (this.skinEditor.name || '').trim();
+      if (!name) { this.$dispatch('toast', { text: '请先给皮肤命名' }); return; }
+      const skin = normalizeSkin(this.skinEditor);
+      skin.name = name;
+      if (this.$store.app.skins.some((s) => s.name === name && s.id !== skin.id)) {
+        this.$dispatch('toast', { text: '已存在同名皮肤，请换个名字' });
+        return;
+      }
+      const exists = this.$store.app.skins.some((s) => s.id === skin.id);
+      const list = exists
+        ? this.$store.app.skins.map((s) => (s.id === skin.id ? skin : s))
+        : [...this.$store.app.skins, skin];
+      if (list.length > 20) { this.$dispatch('toast', { text: '皮肤数量已达上限 20' }); return; }
+      const r = await tryCall('set_setting', 'theme_skins', JSON.stringify(list));
+      if (!r.ok) { this.$dispatch('toast', { text: '保存失败: ' + r.error }); return; }
+      this.$store.app.skins = list;
+      this.skinEditor = null;
+      await this.applySkin(skin.id);
+      this.$dispatch('toast', { text: '皮肤已保存：' + skin.name });
+    },
+    async deleteSkin(id) {
+      const list = this.$store.app.skins.filter((s) => s.id !== id);
+      const r = await tryCall('set_setting', 'theme_skins', JSON.stringify(list));
+      if (!r.ok) { this.$dispatch('toast', { text: '删除失败: ' + r.error }); return; }
+      this.$store.app.skins = list;
+      if (this.$store.app.activeSkin === id) {
+        this.$store.app.setActiveSkin('');
+        await tryCall('set_setting', 'active_skin', '');
+      }
+      this.$dispatch('toast', { text: '皮肤已删除' });
+    },
+    async exportSkin(s) {
+      const r = await tryCall('export_theme_skin', JSON.stringify(s, null, 2), (s.name || 'skin') + '.json');
+      if (!r.ok) { this.$dispatch('toast', { text: '导出失败: ' + r.error }); return; }
+      this.$dispatch('toast', { text: '已导出皮肤：' + s.name });
+    },
+    importSkinClick() {
+      this.$refs.skinFile.click();
+    },
+    async onSkinFile(ev) {
+      const file = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const obj = JSON.parse(text);
+        if (!validateSkin(obj)) { this.$dispatch('toast', { text: '皮肤文件格式不正确' }); return; }
+        const skin = normalizeSkin(obj);
+        skin.id = makeSkinId();  // 导入重新分配 id，避免与现有皮肤冲突
+        if (this.$store.app.skins.some((s) => s.name === skin.name)) skin.name += '（导入）';
+        const list = [...this.$store.app.skins, skin];
+        if (list.length > 20) { this.$dispatch('toast', { text: '皮肤数量已达上限 20' }); return; }
+        const r = await tryCall('set_setting', 'theme_skins', JSON.stringify(list));
+        if (!r.ok) { this.$dispatch('toast', { text: '导入失败: ' + r.error }); return; }
+        this.$store.app.skins = list;
+        await this.applySkin(skin.id);
+        this.$dispatch('toast', { text: '已导入皮肤：' + skin.name });
+      } catch (e) {
+        this.$dispatch('toast', { text: '导入失败: ' + e.message });
+      }
     },
     async saveMockMode() { await tryCall('set_setting', 'mock_mode', this.mockMode ? '1' : '0'); },
     async saveAiWebSearch() {

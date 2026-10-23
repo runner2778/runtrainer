@@ -403,17 +403,18 @@ def test_cruise_ability_substitutes_threshold_slot():
 
 
 def test_zones_table_in_result_and_anchors():
-    """水平预估返回 6 区间配速表：M/T/I/R 锚点 % 在各自区间内。"""
+    """水平预估返回 5 区间配速表（原书 E/M/T/I/R，不单列恢复跑）。"""
     est = ab.compute_ability([], 50.0)
     zones = est["zones"]
-    assert zones is not None and len(zones) == 6
+    assert zones is not None and len(zones) == 5
     keys = [z["key"] for z in zones]
-    assert keys == ["recovery", "easy", "aerobic", "threshold", "vo2max", "anaerobic"]
+    assert keys == ["easy", "aerobic", "threshold", "vo2max", "anaerobic"]
     by_key = {z["key"]: z for z in zones}
     assert by_key["threshold"]["pct_lo"] <= vd.T_PCT <= by_key["threshold"]["pct_hi"]
     assert by_key["vo2max"]["pct_lo"] <= vd.I_PCT <= by_key["vo2max"]["pct_hi"]
-    assert by_key["aerobic"]["pct_hi"] == vd.M_PCT
-    assert by_key["anaerobic"]["pct_hi"] == vd.R_PCT
+    # 区间上下界＝原书强度带（不再等于锚点）：锚点落在自己那条带里即可
+    assert by_key["aerobic"]["pct_lo"] <= vd.M_PCT <= by_key["aerobic"]["pct_hi"]
+    assert by_key["anaerobic"]["pct_lo"] <= vd.R_PCT <= by_key["anaerobic"]["pct_hi"]
     # 配速随强度单调变快（低 % 慢、高 % 快）
     paces = [z["pace_fast_s_km"] for z in zones]
     assert paces == sorted(paces, reverse=True)
@@ -927,3 +928,28 @@ def test_personal_history_applies_bias_and_intervals():
     assert est["prediction_intervals"]["10K"]["n_pooled"] == 2
     assert any(e["source"] == "个人偏差校准" for e in est["evidence"])
     assert any(e["source"] == "手表 VO2max 兜底" for e in est["evidence"])
+
+
+def test_best_effort_windows_ignore_pause_gap():
+    """最快分段窗口不吃停表空档：空档里没有样本，不能按「缺口后那个样本的速度」
+    替整段空档补出距离，空档时长也不能算进窗口用时（真实库 id=233：557 s
+    自动暂停被算成 384 m，17 km 跑步的「最快 15K」反比全程均速还慢）。"""
+    def _run(with_pause: bool):
+        out, t = [], 0.0
+        for _ in range(1200):                     # 快跑 6000 m（5 m/s）
+            out.append((t, 5.0))
+            t += 2.0
+        if with_pause:
+            t += 600.0                            # 停表 600 s，这段没有样本
+        for _ in range(3):                        # 恢复期慢走 6 m
+            out.append((t, 1.0))
+            t += 2.0
+        for _ in range(3000):                     # 快跑 15000 m
+            out.append((t, 5.0))
+            t += 2.0
+        return [{"t_offset_s": a, "speed_mps": b, "hr": 170} for a, b in out]
+
+    plain = ab._best_effort_windows(_run(False), None)["半马"][0]
+    paused = ab._best_effort_windows(_run(True), None)["半马"][0]
+    assert abs(plain * 1000 - 202) < 3            # 5 m/s → 200 s/km（含慢走）
+    assert abs(paused - plain) * 1000 < 1.0       # 停表不改变最快分段配速

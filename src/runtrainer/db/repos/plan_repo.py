@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from ...utils import jsonutil
-from ..database import get_conn, row_to_dict
+from ..database import begin_immediate, get_conn, row_to_dict
 
 WORKOUT_FIELDS = (
     "plan_id", "date", "slot", "week_index", "phase", "kind", "title", "description",
@@ -22,36 +22,57 @@ def _workout_to_row(w: dict) -> tuple:
     return tuple(w.get(f) for f in WORKOUT_FIELDS)
 
 
+def _insert_plan(conn, plan: dict, workouts: list[dict]) -> int:
+    cur = conn.execute(
+        "INSERT INTO training_plans (goal_id, start_date, race_date, total_weeks, phase_weeks, vdot, "
+        "base_weekly_km, peak_weekly_km, run_days, long_run_weekday, engine_version, start_phase, "
+        "double_days, double_mode, strength_days, pro_mode, "
+        "status, generated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            plan["goal_id"], plan["start_date"], plan["race_date"], plan["total_weeks"],
+            jsonutil.dumps(plan["phase_weeks"]), plan["vdot"], plan["base_weekly_km"],
+            plan["peak_weekly_km"], plan["run_days"], plan["long_run_weekday"],
+            plan["engine_version"], plan.get("start_phase"),
+            plan.get("double_days") or 0, plan.get("double_mode") or "auto",
+            plan.get("strength_days") or 0, int(plan.get("pro_mode") or 0),
+            "active", _now(),
+        ),
+    )
+    plan_id = cur.lastrowid
+    placeholders = ", ".join("?" for _ in WORKOUT_FIELDS)
+    rows = []
+    for w in workouts:
+        w = dict(w)
+        w["plan_id"] = plan_id
+        w.setdefault("slot", 1)
+        w.setdefault("source", "engine")
+        w.setdefault("status", "planned")
+        rows.append(_workout_to_row(w))
+    conn.executemany(f"INSERT INTO planned_workouts ({', '.join(WORKOUT_FIELDS)}) VALUES ({placeholders})", rows)
+    return plan_id
+
+
 def create_plan(plan: dict, workouts: list[dict]) -> dict:
     """事务内创建计划 + 批量写入课表。"""
     with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO training_plans (goal_id, start_date, race_date, total_weeks, phase_weeks, vdot, "
-            "base_weekly_km, peak_weekly_km, run_days, long_run_weekday, engine_version, start_phase, "
-            "double_days, double_mode, strength_days, pro_mode, "
-            "status, generated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                plan["goal_id"], plan["start_date"], plan["race_date"], plan["total_weeks"],
-                jsonutil.dumps(plan["phase_weeks"]), plan["vdot"], plan["base_weekly_km"],
-                plan["peak_weekly_km"], plan["run_days"], plan["long_run_weekday"],
-                plan["engine_version"], plan.get("start_phase"),
-                plan.get("double_days") or 0, plan.get("double_mode") or "auto",
-                plan.get("strength_days") or 0, int(plan.get("pro_mode") or 0),
-                "active", _now(),
-            ),
-        )
-        plan_id = cur.lastrowid
-        placeholders = ", ".join("?" for _ in WORKOUT_FIELDS)
-        rows = []
-        for w in workouts:
-            w = dict(w)
-            w["plan_id"] = plan_id
-            w.setdefault("slot", 1)
-            w.setdefault("source", "engine")
-            w.setdefault("status", "planned")
-            rows.append(_workout_to_row(w))
-        conn.executemany(f"INSERT INTO planned_workouts ({', '.join(WORKOUT_FIELDS)}) VALUES ({placeholders})", rows)
+        plan_id = _insert_plan(conn, plan, workouts)
+        return dict(conn.execute("SELECT * FROM training_plans WHERE id = ?", (plan_id,)).fetchone())
+
+
+def replace_active_plan(plan: dict, workouts: list[dict]) -> dict:
+    """单事务：新建计划后再把旧 active 计划归档。
+
+    此前是「先把旧计划全部 superseded，再建新计划」，两步各自提交，
+    中途失败（磁盘满/进程被杀/课表写入违反约束）就留下「没有 active 计划」
+    的状态——界面上表现为整套课表消失。先建后归档，失败时旧计划仍在。
+    """
+    with get_conn() as conn:
+        begin_immediate(conn)
+        plan_id = _insert_plan(conn, plan, workouts)
+        conn.execute(
+            "UPDATE training_plans SET status = 'superseded'"
+            " WHERE status = 'active' AND id != ?", (plan_id,))
         return dict(conn.execute("SELECT * FROM training_plans WHERE id = ?", (plan_id,)).fetchone())
 
 
@@ -117,6 +138,7 @@ def upsert_workout(w: dict) -> int:
     w.setdefault("status", "planned")
     placeholders = ", ".join("?" for _ in WORKOUT_FIELDS)
     with get_conn() as conn:
+        begin_immediate(conn)
         existing = conn.execute(
             "SELECT id FROM planned_workouts WHERE plan_id = ? AND date = ? AND slot = ?",
             (w["plan_id"], w["date"], w["slot"]),
@@ -145,6 +167,17 @@ def set_workout_status(workout_id: int, status: str, completed_activity_id: int 
         )
 
 
+def link_completed_activity(workout_id: int, activity_id: int) -> bool:
+    """自动配对只填空值：用户手动关联/标记跳过的课不被覆盖。"""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE planned_workouts SET completed_activity_id = ?"
+            " WHERE id = ? AND completed_activity_id IS NULL AND status != 'skipped'",
+            (activity_id, workout_id),
+        )
+        return cur.rowcount > 0
+
+
 def update_workout(workout_id: int, w: dict) -> None:
     """按 id 覆盖课表字段（AI shift 挪日期等场景）。"""
     fields = [f for f in WORKOUT_FIELDS if f not in ("plan_id",)]
@@ -157,22 +190,22 @@ def update_workout(workout_id: int, w: dict) -> None:
 
 
 def repair_recovery_paces(plan_id: int, slow_s_km: float, fast_s_km: float) -> int:
-    """把计划内 kind=RECOVERY 的课原地对齐到恢复带（50–59%VDOT）。
+    """把计划内 kind=RECOVERY 的课原地归到 E 档（pace_zone=E、配速＝E 带两端）。
 
-    旧引擎把恢复课按 E 带（59–74%）落库导致配速过快；kind 是强度语义的
-    权威，此处只更动这些行的配速字段（pace_zone/慢快两端），不触碰距离/
-    时长/分段/状态/AI 调整。幂等：已对齐的行不重复写。返回修复行数。
+    恢复跑在原书里就是 E 配速（跑慢端），不单列一档；旧引擎给它单列过「恢复
+    带」，同一节恢复课在不同期次落过不同配速。此处只更动这些行的 pace_zone 与
+    配速两端，不触碰距离/时长/分段/状态/AI 调整。幂等：已对齐的行不重复写。
     """
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT id FROM planned_workouts WHERE plan_id = ? AND kind = 'RECOVERY'"
-            " AND (pace_zone != 'RECOVERY' OR pace_slow_s_km != ? OR pace_fast_s_km != ?)",
+            " AND (pace_zone != 'E' OR pace_slow_s_km != ? OR pace_fast_s_km != ?)",
             (plan_id, slow_s_km, fast_s_km))
         ids = [r[0] for r in cur.fetchall()]
         if ids:
             marks = ", ".join("?" * len(ids))
             conn.execute(
-                f"UPDATE planned_workouts SET pace_zone = 'RECOVERY',"
+                f"UPDATE planned_workouts SET pace_zone = 'E',"
                 f" pace_slow_s_km = ?, pace_fast_s_km = ? WHERE id IN ({marks})",
                 (slow_s_km, fast_s_km, *ids))
     return len(ids)

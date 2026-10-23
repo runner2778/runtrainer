@@ -146,6 +146,10 @@ def _fatigue_hr(rows: list[dict], health: list[dict], pace_hr: dict) -> dict:
     out: dict = {"available": True,
                  "baseline": {"rhr_median": round(rhr_med, 1),
                               "hrv_median": round(hrv_med, 1),
+                              # 个人波动幅度：今日决策据此校准「偏高/偏低」阈值，
+                              # 不再用全人类固定的 ±5bpm / −15ms
+                              "rhr_sd": round(statistics.pstdev(rhrs), 1),
+                              "hrv_sd": round(statistics.pstdev(hrvs), 1),
                               "n_health": len(health)}}
     for k, devs in groups.items():
         out[k] = ({"mean_dev": round(statistics.fmean(devs), 1), "n": len(devs)}
@@ -381,6 +385,12 @@ def expected_hr(model: dict, pace_s: float | None) -> dict | None:
     return {"hr": b["mean"], "n": b["n"], "std": b["std"]}
 
 
+def _bucket_start(label: str) -> int:
+    """「40-60」「90+」→ 起始分钟数（排序用；「90+」不能直接 int）。"""
+    head = label.split("-")[0].rstrip("+")
+    return int(head) if head.isdigit() else 0
+
+
 def describe(model: dict) -> list[str]:
     """把模型渲染成给教练（prompt）与运动员（UI）读的中文行。
 
@@ -416,7 +426,7 @@ def describe(model: dict) -> list[str]:
     d = model.get("drift") or {}
     if d.get("n"):
         parts = [f"长跑心率漂移中位 {d['median_bpm']:+.0f} bpm（n={d['n']}）"]
-        for k in sorted(d.get("by_duration", {}), key=lambda x: int(x.split("-")[0])):
+        for k in sorted(d.get("by_duration", {}), key=_bucket_start):
             v = d["by_duration"][k]
             parts.append(f"{k} 分钟档 {v['median']:+.0f}（n={v['n']}）")
         lines.append("；".join(parts))

@@ -45,11 +45,11 @@ def test_sync_garmin_rejects_when_already_syncing(monkeypatch):
     monkeypatch.setattr(threading, "Thread",
                         lambda *a, **k: started.append(1))
 
-    bridge._SYNCING = True
+    assert bridge._SYNC_LOCK.acquire(blocking=False)
     try:
         res = Api().sync_garmin()
     finally:
-        bridge._SYNCING = False
+        bridge._SYNC_LOCK.release()
 
     assert res == {"ok": True, "data": {"started": False, "already_running": True}}
     assert started == []  # 未创建同步线程
@@ -78,10 +78,10 @@ def test_sync_garmin_concurrent_call_blocked_until_done(monkeypatch):
         assert calls["n"] == 1
     finally:
         release.set()
-        # 等后台线程退出后标志应已复位
+        # 等后台线程退出后锁应已释放
         for _ in range(100):
-            if not bridge._SYNCING:
+            if not bridge._SYNC_LOCK.locked():
                 break
             threading.Event().wait(0.02)
-    assert bridge._SYNCING is False
+    assert bridge._SYNC_LOCK.locked() is False
     assert calls["n"] == 1

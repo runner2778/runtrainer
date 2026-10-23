@@ -47,6 +47,19 @@ def _tz_offset_min(ts: int) -> int:
     return int(off.total_seconds() // 60) if off else 0
 
 
+_SPLIT_TYPES = {
+    "active": "INTERVAL_ACTIVE", "rest": "INTERVAL_REST",
+    "warmup": "INTERVAL_WARMUP", "cooldown": "INTERVAL_COOLDOWN",
+}
+
+
+def _split_type(v) -> str | None:
+    """FIT 圈强度 → 与佳明 splitSummaries 同名的 split_type（结构识别用）。"""
+    if v is None:
+        return None
+    return _SPLIT_TYPES.get(str(getattr(v, "value", v)).strip().lower())
+
+
 def parse_fit(path: Path | str) -> RawActivity:
     path = Path(path)
     fit = FitFile(str(path))
@@ -85,6 +98,7 @@ def parse_fit(path: Path | str) -> RawActivity:
                 "avg_hr": _val(vals, "avg_heart_rate"),
                 "max_hr": _val(vals, "max_heart_rate"),
                 "avg_cadence": _val(vals, "avg_cadence"),
+                "split_type": _split_type(vals.get("intensity")),
             })
         else:  # session
             session = {

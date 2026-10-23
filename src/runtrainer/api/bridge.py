@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import threading
 
 from ..db.repos import goal_repo, kv_repo, plan_repo, profile_repo, sync_repo
 from ..services import settings_service
@@ -14,8 +15,9 @@ from ..services import settings_service
 log = logging.getLogger(__name__)
 
 # 后台同步进行中标志：周期自动同步 + 手动点击可能撞车，重叠会并发跑两个
-# sync_all（数据层有 UNIQUE 去重，但断点游标读改写可能互相覆盖）
-_SYNCING = False
+# sync_all（数据层有 UNIQUE 去重，但断点游标读改写可能互相覆盖）。
+# 用锁而不是布尔量：js_api 各调用在不同线程，「先查后设」不是原子操作。
+_SYNC_LOCK = threading.Lock()
 
 
 def _sync_states_with_meta() -> list[dict]:
@@ -78,6 +80,8 @@ class Api:
             "ai_keys": {k: bool(settings_service.get_ai_key(k)) for k in PROVIDERS},
             "ai_model": settings_service.get_ai_model(),
             "theme": settings_service.get_theme(),
+            "theme_skins": settings_service.get_theme_skins(),
+            "active_skin": settings_service.get_active_skin(),
             "mock_mode": settings_service.is_mock_mode(),
             "ai_web_search": settings_service.get_ai_web_search(),
             "garmin_cn": settings_service.is_garmin_cn(),
@@ -134,6 +138,12 @@ class Api:
             settings_service.set_ai_provider(value)
         elif key == "theme":
             settings_service.set_theme(value)
+        elif key == "theme_skins":
+            from ..utils import jsonutil
+            skins = jsonutil.loads(value) or []
+            settings_service.set_theme_skins(skins if isinstance(skins, list) else [])
+        elif key == "active_skin":
+            settings_service.set_active_skin(value)
         elif key == "mock_mode":
             settings_service.set_mock_mode(value == "1")
         elif key == "ai_web_search":
@@ -223,7 +233,7 @@ class Api:
     def get_plan_workouts(self, plan_id: int, start_date: str | None = None,
                           end_date: str | None = None):
         from ..utils import jsonutil
-        # 恢复课配速带自愈（旧引擎误按 E 带落库 → 50–59% 恢复带）：
+        # 恢复课配速自愈（旧口径把恢复课单列成「恢复带」→ 归回 E 档）：
         # 日历每次拉课表即对齐，既有计划无需等重建即时更新
         from ..services.plan_service import ensure_recovery_pace
         ensure_recovery_pace(plan_repo.get_plan(plan_id))
@@ -317,6 +327,7 @@ class Api:
             decision = ds.get("decision") if ds else None
         except Exception:
             decision = None
+        from ..domain import replan as _replan
         return {
             "today": today_s, "start_date": plan["start_date"], "race_date": plan["race_date"],
             "total_weeks": weeks_total, "weeks_elapsed": round(weeks_elapsed, 1),
@@ -326,6 +337,7 @@ class Api:
             "covered_km_4w": cov["covered_km"],
             "planned_days_4w": cov["planned_days"], "covered_days_4w": cov["covered_days"],
             "compliance_4w": cov["ratio"],
+            "replan_advice": _replan.replan_advice(past, runs_day, today),
             "today_decision": decision,
         }
 
@@ -482,9 +494,31 @@ class Api:
             raise RuntimeError("窗口未就绪")
         result = webview.windows[0].create_file_dialog(
             webview.OPEN_DIALOG, allow_multiple=True,
-            file_types=("FIT 文件 (*.fit)", "CSV 文件 (*.csv)", "所有文件 (*.*)"),
+            file_types=("运动数据 (*.fit;*.tcx;*.gpx;*.csv)", "FIT 文件 (*.fit)",
+                        "TCX 文件 (*.tcx)", "GPX 文件 (*.gpx)", "CSV 文件 (*.csv)",
+                        "所有文件 (*.*)"),
         )
         return list(result) if result else []
+
+    @envelope
+    def export_theme_skin(self, contents: str, default_name: str = "theme-skin.json"):
+        """导出主题皮肤：弹保存对话框，把 JSON 内容写入所选路径。"""
+        import webview
+        if not webview.windows:
+            raise RuntimeError("窗口未就绪")
+        # pywebview 6.x：OPEN/SAVE/FOLDER_DIALOG 常量已弃用，改用 FileDialog 枚举
+        save_type = getattr(webview, "FileDialog", None)
+        dialog_type = save_type.SAVE if save_type else getattr(webview, "SAVE_DIALOG", 30)
+        result = webview.windows[0].create_file_dialog(
+            dialog_type, save_filename=default_name,
+            file_types=("主题皮肤 (*.json)", "所有文件 (*.*)"),
+        )
+        if not result:
+            return {"cancelled": True}
+        path = result[0] if isinstance(result, (list, tuple)) else result
+        with open(str(path), "w", encoding="utf-8") as f:
+            f.write(contents)
+        return {"path": str(path)}
 
     # ---- 手动补录活动 ----
     @envelope
@@ -628,13 +662,10 @@ class Api:
             if not username or not password:
                 raise RuntimeError("尚未保存 Garmin 账号，请先在设置页填写账号密码并点击「保存账号」")
 
-        global _SYNCING
-        if _SYNCING:
+        if not _SYNC_LOCK.acquire(blocking=False):
             return {"started": False, "already_running": True}
-        _SYNCING = True
 
         def _run():
-            global _SYNCING
             try:
                 stats = sync_service.sync_all()
                 log.info("同步线程完成: %s", stats)
@@ -642,9 +673,13 @@ class Api:
                 # 失败原因已由 sync_service 写入 sync_state.last_error，UI 轮询可见
                 log.exception("同步线程失败")
             finally:
-                _SYNCING = False
+                _SYNC_LOCK.release()
 
-        threading.Thread(target=_run, daemon=True, name="garmin-sync").start()
+        try:
+            threading.Thread(target=_run, daemon=True, name="garmin-sync").start()
+        except Exception:
+            _SYNC_LOCK.release()
+            raise
         return {"started": True}
 
     @envelope

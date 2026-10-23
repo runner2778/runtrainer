@@ -7,12 +7,10 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from ..db.repos import (activity_repo, chat_repo, goal_repo, health_repo, kv_repo,
+from ..db.repos import (activity_repo, chat_repo, goal_repo, health_repo,
                         plan_repo, profile_repo, sync_repo)
 from ..domain import load_metrics, vdot as vd
 from ..utils import dates, jsonutil
-
-CACHE_PREFIX = "coach:"  # 与 coach_service 共用今日建议缓存键
 
 READINESS = {
     "good": {"label": "恢复良好", "cls": "good"},
@@ -237,7 +235,18 @@ def get_dashboard() -> dict:
     health_rows.sort(key=lambda r: r["date"])  # 时间正序（前端图表直接消费）
     recent_hrs = [h["resting_hr"] for h in health_rows[-8:-1] if h.get("resting_hr") is not None]
     baseline_hr = sum(recent_hrs) / len(recent_hrs) if recent_hrs else None
-    out["readiness"] = _readiness(health_rows[-1] if health_rows else {}, profile, baseline_hr)
+    latest_h = health_rows[-1] if health_rows else {}
+    out["readiness"] = _readiness(latest_h, profile, baseline_hr)
+    if latest_h.get("date"):
+        days_old = (today - date.fromisoformat(latest_h["date"])).days
+        if days_old > 1:
+            # 缺测时不能拿几天前的 RHR/HRV 当今日值：那会让用户按过期状态训练
+            out["readiness"].update(READINESS["unknown"])
+            out["readiness"]["status"] = "unknown"
+            out["readiness"]["stale_days"] = days_old
+            out["readiness"]["note"] = (
+                f"最近一次健康数据是 {latest_h['date']}（{days_old} 天前），"
+                f"恢复度暂不可评估；先同步手表或补录健康数据。")
     out["health_trend"] = [{
         "date": h["date"],
         "hrv": round(h["hrv_avg_ms"], 1) if h.get("hrv_avg_ms") is not None else None,
@@ -254,6 +263,7 @@ def get_dashboard() -> dict:
         {"date": dates.ts_to_date(a["start_ts"]).isoformat(),
          "distance_km": (a.get("distance_m") or 0) / 1000,
          "duration_min": (a.get("duration_s") or 0) / 60,
+         "avg_hr": a.get("avg_hr"), "max_hr": a.get("max_hr"),
          "sport": a.get("sport")}
         for a in acts if a.get("distance_m")
     ]
@@ -313,26 +323,34 @@ def get_dashboard() -> dict:
             plan_id, (today - timedelta(days=6)).isoformat(), today.isoformat()), plan)
         acwr = load_metrics.acwr(sessions, today)
         acwr_ratio = acwr["ratio"] if acwr else None
+        load_acwr = load_metrics.load_acwr(sessions, today, profile.get("max_hr"))
+        load_ratio = load_acwr["ratio"] if load_acwr else None
+        # 状态判定跟教练页同口径：优先强度加权 ACWR（today_decision 也用它），
+        # 也只有它能把「40km 轻松跑」和「40km 间歇」区分开；没有心率时退回里程版
+        status_ratio = load_ratio if load_ratio is not None else acwr_ratio
         weekly = load_metrics.weekly_totals(sessions)
         out["kpis"] = {
             "compliance_7d": load_metrics.plan_coverage(planned7, runs_day),
             "acwr": acwr_ratio,
-            "acwr_status": "ok" if acwr_ratio is not None and 0.8 <= acwr_ratio <= 1.3 else "warn",
+            "acwr_load": load_ratio,
+            "acwr_status": "ok" if status_ratio is not None and 0.8 <= status_ratio <= 1.3 else "warn",
             "monotony": load_metrics.monotony(sessions, today),
             "strain": load_metrics.strain(sessions, today),
             "last_week_km": round(weekly[-1]["km"], 1) if weekly else None,
         }
+        out["load_series"] = load_metrics.pmc(sessions, today, profile.get("max_hr"))
         out["weekly_series"] = _weekly_series(today, plan_id, sessions, plan, runs_day)
     else:
         out["week_load"] = out["race"] = out["kpis"] = None
         out["today_workouts"] = []
+        out["load_series"] = load_metrics.pmc(sessions, today, profile.get("max_hr"))
         out["weekly_series"] = _weekly_series(today, None, sessions)
 
     # AI 教练：今日建议摘要（不动 adjustments，详情去教练页）+ 最新聊天消息
     advice = None
-    cached = kv_repo.get_app_state(f"{CACHE_PREFIX}{today.isoformat()}")
-    if cached:
-        data = jsonutil.loads(cached)
+    from .coach_service import load_advice
+    data = load_advice(today.isoformat())
+    if data:
         advice = {"summary": data.get("summary"), "readiness": data.get("readiness"),
                   "key_signals": data.get("key_signals") or []}
     last_msg = chat_repo.list_messages(limit=1)

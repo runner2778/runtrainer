@@ -159,3 +159,51 @@ def test_parsed_fields_feed_straight_into_build_row():
     assert row["avg_pace_s_km"] == 300.0
     assert row["stride_length_m"] == 1.111
     assert row["rpe"] == 6
+
+
+# ---- 多品牌版式：移动时间 / 爬升 / 最大心率 / 日期 ----
+
+def test_moving_time_preferred_over_elapsed_with_a_note():
+    """「运动时间」去停表、「用时」含停表：混用会把配速和负荷都算大。"""
+    r = _parse("跑步\n距离 10.00 km\n运动时间 45:00\n总用时 50:00\n")
+    assert r["fields"]["duration_s"] == 45 * 60
+    assert any("运动时间" in w for w in r["warnings"])
+
+
+def test_elapsed_time_used_when_no_moving_time():
+    r = _parse("跑步\n距离 10.00 km\n总用时 50:00\n")
+    assert r["fields"]["duration_s"] == 3000
+    assert r["warnings"] == []
+
+
+def test_strava_english_layout():
+    r = _parse("Morning Run\nDistance 10.00 km\nMoving Time 48:12\n"
+               "Avg Pace 4:49 /km\nAvg HR 151 bpm\nMax HR 172 bpm\n"
+               "Elevation Gain 96 m\n")
+    f = r["fields"]
+    assert f["duration_s"] == 48 * 60 + 12
+    assert f["avg_hr"] == 151
+    assert f["max_hr"] == 172
+    assert f["elevation_gain_m"] == 96
+
+
+def test_chinese_layout_without_units_on_hr_and_cadence():
+    """华为/Keep 常只写「平均心率 148」「步频 182」，不带 bpm/spm。"""
+    r = _parse("夜跑\n距离 8.00 km\n用时 40:10\n平均心率 148\n步频 182\n")
+    assert r["fields"]["avg_hr"] == 148
+    assert r["fields"]["avg_cadence"] == 182
+
+
+def test_date_line_does_not_become_duration_or_pace():
+    """「10月20日 07:12」里的 07:12 不能用来越时/配速（432 s/km 恰在合法域内）。"""
+    r = _parse("2026年10月20日 07:12\n距离 10.00 km\n用时 52:31\n")
+    f = r["fields"]
+    assert f["start_local"] == "2026-10-20 07:12"
+    assert f["duration_s"] == 52 * 60 + 31
+    assert round(f["avg_pace_s_km"]) == 315
+
+
+def test_date_without_year_defaults_to_the_nearest_past_year():
+    r = _parse("10月20日\n距离 10.00 km\n用时 50:00\n")
+    assert r["fields"]["start_local"].endswith("10-20")
+    assert any("年份" in w for w in r["warnings"])

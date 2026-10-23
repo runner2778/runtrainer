@@ -6,6 +6,7 @@ import { initGoal } from './pages/goal.js';
 import { initHealth } from './pages/health.js';
 import { initSettings } from './pages/settings.js';
 import { initVdot } from './pages/vdot.js';
+import { COLOR_KEYS, normalizeSkin, frameGeometry } from './theme.js';
 
 const PAGES = ['dashboard', 'calendar', 'goal', 'coach', 'activities', 'health', 'vdot', 'settings'];
 
@@ -16,6 +17,8 @@ function registerStore() {
   const store = {
     page: 'settings',
     theme: localStorage.getItem('runtrainer-theme') || 'dark',
+    skins: [],       // 自定义主题皮肤列表（后端 kv 载入）
+    activeSkin: '',  // 当前激活皮肤 id（'' = 跟随基础 theme）
     toast: { show: false, text: '' },
     syncBanner: '',
     get effectiveTheme() {
@@ -23,12 +26,63 @@ function registerStore() {
         ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
         : this.theme;
     },
+    get currentSkin() {
+      return this.skins.find((s) => s.id === this.activeSkin) || null;
+    },
+    clearCustomTheme() {
+      const root = document.documentElement;
+      for (const k of COLOR_KEYS) root.style.removeProperty('--' + k);
+      root.style.removeProperty('--overlay');
+      this.applyBackground(null);
+      delete root.dataset.radius;
+      delete root.dataset.sidebar;
+      delete root.dataset.density;
+    },
+    // 背景壁纸的几何：cover × zoom + 百分比定位。像素化的 background-size 依赖窗口
+    // 尺寸，所以窗口变了要重算（见下面的 resize 监听），否则背景不再铺满。
+    applyBackground(skin) {
+      this._bgSkin = skin || null;
+      const body = document.body;
+      const bg = skin && skin.background ? skin.background : '';
+      body.style.backgroundImage = bg ? `url("${bg}")` : '';
+      const size = skin && skin.bgSize;
+      // background-attachment: fixed 的定位区域是视口，所以用视口尺寸（clientWidth
+      // 不含滚动条，比 innerWidth 更贴近 CSS 的定位区域）
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vh = document.documentElement.clientHeight || window.innerHeight;
+      const g = (bg && size && size.w > 0 && size.h > 0)
+        ? frameGeometry(skin.frame, vw, vh, size.w, size.h)
+        : null;
+      body.style.backgroundSize = g ? g.backgroundSize : '';
+      body.style.backgroundPosition = g ? g.backgroundPosition : '';
+    },
+    applySkin(skin) {
+      const root = document.documentElement;
+      root.dataset.theme = skin.mode || 'dark';
+      for (const k of COLOR_KEYS) root.style.setProperty('--' + k, skin.colors[k]);
+      root.style.setProperty('--overlay', String(skin.overlay ?? 0.82));
+      this.applyBackground(skin);
+      const l = skin.layout || {};
+      root.dataset.radius = l.radius || 'mech';
+      root.dataset.sidebar = l.sidebar || 'standard';
+      root.dataset.density = l.density || 'normal';
+    },
     applyTheme() {
+      this.clearCustomTheme();
+      if (this.activeSkin && this.currentSkin) {
+        this.applySkin(this.currentSkin);
+        return;
+      }
       document.documentElement.dataset.theme = this.effectiveTheme;
     },
     setTheme(t) {
       this.theme = t;
       localStorage.setItem('runtrainer-theme', t);
+      this.activeSkin = '';  // 切回基础模式即退出自定义皮肤
+      this.applyTheme();
+    },
+    setActiveSkin(id) {
+      this.activeSkin = id || '';
       this.applyTheme();
     },
     toggleTheme() {
@@ -58,7 +112,15 @@ function registerStore() {
   window.Alpine.store('app', store);
   // 注意：Alpine.store 里存的是 reactive 代理，必须用代理做后续变更，
   // 改原始对象不会触发响应式。
-  return window.Alpine.store('app');
+  const app = window.Alpine.store('app');
+  // 窗口尺寸变了 → cover×zoom 的像素值要重算（拖窗口、最大化、缩放都会走这里）
+  let bgRaf = 0;
+  window.addEventListener('resize', () => {
+    if (!app._bgSkin) return;
+    cancelAnimationFrame(bgRaf);
+    bgRaf = requestAnimationFrame(() => app.applyBackground(app._bgSkin));
+  });
+  return app;
 }
 
 function registerPages() {
@@ -73,12 +135,16 @@ function registerPages() {
 }
 
 async function loadBackendPrefs(store) {
-  // 主题以后端设置为准（设置页保存到后端）；无后端值时保持默认暗色
+  // 主题与自定义皮肤以后端设置为准（设置页保存到后端）；无后端值时保持默认暗色
   try {
     const { call } = await import('./api.js');
     const data = await call('get_settings');
-    if (data && data.theme) store.setTheme(data.theme);
-  } catch (e) { /* 后端不可用时维持本地主题 */ }
+    if (!data) { store.applyTheme(); return; }
+    store.skins = Array.isArray(data.theme_skins) ? data.theme_skins.map(normalizeSkin) : [];
+    if (data.theme) { store.theme = data.theme; localStorage.setItem('runtrainer-theme', data.theme); }
+    store.activeSkin = data.active_skin || '';
+    store.applyTheme();
+  } catch (e) { store.applyTheme(); }
 }
 
 // 自动同步：启动时拉一次 + 运行期间每 5 分钟一轮（受设置页开关控制）。

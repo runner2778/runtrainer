@@ -44,6 +44,14 @@ def _parse_local_dt(s: str) -> datetime | None:
         return None
 
 
+def _default_tokenstore(username: str) -> str:
+    """每账号一个令牌文件：换账号时不会误用旧账号的登录态。"""
+    import hashlib
+    from ..config import DATA_DIR
+    digest = hashlib.sha256(username.strip().lower().encode("utf-8")).hexdigest()[:16]
+    return str(DATA_DIR / "garmin_tokens" / f"{digest}.json")
+
+
 def _parse_laps(raw: list) -> list[dict]:
     """splitSummaries → 规范圈数据 [{distance_m, elapsed_s, avg_hr, pace_s_km}]。
 
@@ -79,14 +87,18 @@ def _parse_laps(raw: list) -> list[dict]:
 class GarminConnectAdapter(GarminAdapter):
     name = "garmin"
 
-    def __init__(self, username: str, password: str, is_cn: bool = True):
+    def __init__(self, username: str, password: str, is_cn: bool = True,
+                 tokenstore: str | None = None):
         from garminconnect import Garmin
         self._client = Garmin(username, password, is_cn=is_cn)
         self._username = username
+        self._tokenstore = tokenstore or _default_tokenstore(username)
 
     def login(self, username: str | None = None, password: str | None = None) -> None:
         try:
-            self._client.login()
+            # 先复用本地 token。每轮同步都用密码完整登录会触发佳明风控
+            # （ACCOUNT_LOCKED），tokenstore 让后续同步只刷新令牌。
+            self._client.login(tokenstore=self._tokenstore)
         except Exception as e:
             # Cloudflare 防护/认证失败/网络问题统一归类
             raise AdapterError(f"Garmin 登录失败：{e}") from e
@@ -442,6 +454,10 @@ class GarminConnectAdapter(GarminAdapter):
         elif score is not None:
             score_val = _num(score)
         hrv_sum = _first(hrv_data, "hrvSummary") or {}
+        # 只认「昨夜均值」。weeklyAvg 是 7 天滚动均值，与日值不同量纲：混进
+        # 日值会让基线被抹平、也永远显示不出「今天偏低」，故单独存进 raw 备查。
+        hrv_last = _num(_first(hrv_sum, "lastNightAvg"))
+        hrv_weekly = _num(_first(hrv_sum, "weeklyAvg"))
         return RawDailyHealth(
             date=d,
             sleep_start_ts=_num(_first(sleep_data, "sleepStartTimestampGMT")),
@@ -455,12 +471,13 @@ class GarminConnectAdapter(GarminAdapter):
             resting_hr=_num(_first(summary, "restingHeartRate")),
             avg_hr=_num(_first(summary, "averageHR")),
             max_hr=_num(_first(summary, "maxHeartRate")),
-            hrv_avg_ms=_num(_first(hrv_sum, "lastNightAvg", "weeklyAvg")),
+            hrv_avg_ms=hrv_last,
             hrv_status=str(_first(hrv_sum, "status")).lower() if _first(hrv_sum, "status") else None,
             stress_avg=_num(_first(stress_data, "avgStressLevel")),
             body_battery_min=_num(_first(summary, "bodyBatteryLowestValue")),
             body_battery_max=_num(_first(summary, "bodyBatteryHighestValue")),
             steps=int(_first(summary, "totalSteps")) if _first(summary, "totalSteps") else None,
             raw={"sleep": bool(sleep_data), "hrv": bool(hrv_data),
+                 "hrv_weekly_avg": hrv_weekly,
                  "stress": bool(stress_data), "summary": bool(summary)},
         )

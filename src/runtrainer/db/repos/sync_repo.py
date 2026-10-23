@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from ...utils import jsonutil
-from ..database import get_conn, row_to_dict
+from ..database import begin_immediate, get_conn, row_to_dict
 
 
 def _now_ts() -> int:
@@ -44,6 +44,31 @@ def record_sync_error(source: str, error: str) -> None:
             "last_error = excluded.last_error, meta_json = excluded.meta_json",
             (source, _now_ts(), error, cur["meta_json"]),
         )
+
+
+def merge_sync_meta(source: str, patch: dict, clear_keys: tuple[str, ...] = ()) -> dict:
+    """原子地只改 meta 的部分键（读-合并-写在一个写事务里）。
+
+    同步线程写 cursor_ts/last_stats，后台分析线程写 last_analysis_act_ts。
+    两边各自「先读全量再回写」时，后写的一方会把对方刚写的键抹掉：分析
+    游标被回滚会重复分析（重复计费），cursor 被回滚会重复拉活动。
+    """
+    with get_conn() as conn:
+        begin_immediate(conn)
+        row = conn.execute(
+            "SELECT meta_json FROM sync_state WHERE source = ?", (source,)).fetchone()
+        meta = jsonutil.loads(row[0]) if row and row[0] else {}
+        meta = dict(meta) if isinstance(meta, dict) else {}
+        meta.update(patch)
+        for k in clear_keys:
+            meta.pop(k, None)
+        conn.execute(
+            "INSERT INTO sync_state (source, last_sync_ts, last_error, meta_json) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(source) DO UPDATE SET last_sync_ts = excluded.last_sync_ts, "
+            "last_error = NULL, meta_json = excluded.meta_json",
+            (source, _now_ts(), None, jsonutil.dumps(meta)),
+        )
+    return meta
 
 
 def list_sync_states() -> list[dict]:

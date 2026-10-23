@@ -19,6 +19,8 @@ K_AI_KEY_PREFIX = "ai_key_"             # 新版按服务商隔离：ai_key_{pro
 
 # 非敏感 KV 键
 S_THEME = "theme"
+S_THEME_SKINS = "theme_skins"  # 自定义主题皮肤列表（JSON 数组，含背景图 base64）
+S_ACTIVE_SKIN = "active_skin"  # 当前激活皮肤：""=跟随基础 theme，内置名或自定义皮肤 id
 S_AI_MODEL = "ai_model"
 S_AI_PROVIDER = "ai_provider"
 S_MOCK_MODE = "mock_mode"
@@ -112,8 +114,17 @@ def set_ai_provider(provider: str) -> None:
     kv_repo.set_setting(S_AI_PROVIDER, provider)
 
 
+# 下线模型名的就地改名：老设置值不迁移也能对上设置页的候选列表
+# （deepseek-v4-flash 已下线，API 侧重定向到同一个 deepseek-flash 模型）
+_LEGACY_MODEL_NAMES = {
+    "deepseek-v4-flash": "deepseek-flash",
+    "deepseek-v4-flash-vision-exp": "deepseek-flash",
+}
+
+
 def get_ai_model() -> str:
-    return kv_repo.get_setting(S_AI_MODEL, "deepseek-v4-pro")
+    model = kv_repo.get_setting(S_AI_MODEL, "deepseek-v4-pro")
+    return _LEGACY_MODEL_NAMES.get(model, model)
 
 
 def set_ai_model(model: str) -> None:
@@ -126,6 +137,27 @@ def get_theme() -> str:
 
 def set_theme(theme: str) -> None:
     kv_repo.set_setting(S_THEME, theme)
+
+
+def get_theme_skins() -> list:
+    """自定义主题皮肤列表（含背景图 base64 的 JSON 数组）。"""
+    from ..utils import jsonutil
+    skins = jsonutil.loads(kv_repo.get_setting(S_THEME_SKINS)) or []
+    return skins if isinstance(skins, list) else []
+
+
+def set_theme_skins(skins: list) -> None:
+    from ..utils import jsonutil
+    kv_repo.set_setting(S_THEME_SKINS, jsonutil.dumps(skins))
+
+
+def get_active_skin() -> str:
+    """当前激活皮肤："" = 跟随基础 theme（system/light/dark）。"""
+    return kv_repo.get_setting(S_ACTIVE_SKIN, "") or ""
+
+
+def set_active_skin(skin_id: str) -> None:
+    kv_repo.set_setting(S_ACTIVE_SKIN, skin_id or "")
 
 
 def is_mock_mode() -> bool:

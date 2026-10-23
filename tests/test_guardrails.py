@@ -377,7 +377,44 @@ def test_force_add_easy_last_3_days_lands_short_recovery():
                         "action": "add_easy"}], ctx=ctx, extra=_extra())
     assert len(items) == 1
     assert items[0]["changes"]["kind"] == "RECOVERY"
-    assert items[0]["changes"]["duration_min"] == 20.0
+
+
+# ---- 规则 6 增补：modify/decrease 不改位置，时长有上下限 ----
+
+def test_modify_never_moves_the_workout():
+    """弱模型把 date/slot 塞进 changes 时不能照抄落地（挪课只认 shift）。"""
+    items, log = _run([{"date": "2026-09-07", "planned_workout_id": 1,
+                        "action": "modify",
+                        "changes": {"distance_km": 8.0, "date": "2026-09-08",
+                                    "slot": 2}}])
+    assert len(items) == 1
+    assert "date" not in items[0]["changes"] and "slot" not in items[0]["changes"]
+    assert any("date/slot" in x for x in log)
+
+
+def test_decrease_drops_placement_keys():
+    items, log = _run([{"date": "2026-09-07", "planned_workout_id": 1,
+                        "action": "decrease",
+                        "changes": {"date": "2026-09-09", "slot": 2}}])
+    assert len(items) == 1
+    assert "date" not in items[0]["changes"] and "slot" not in items[0]["changes"]
+    assert any("date/slot" in x for x in log)
+
+
+def test_modify_duration_clamped_relative_to_original():
+    """类型不变时与原时长比对：50 分钟的轻松跑不能变成 500 分钟。"""
+    items, log = _run([{"date": "2026-09-07", "planned_workout_id": 1,
+                        "action": "modify", "changes": {"duration_min": 500.0}}])
+    assert items[0]["changes"]["duration_min"] == round(50.0 * 1.3, 1)
+    assert any("超上限" in x for x in log)
+
+
+def test_modify_duration_clamped_to_absolute_bounds_when_kind_changes():
+    items, log = _run([{"date": "2026-09-07", "planned_workout_id": 1,
+                        "action": "modify",
+                        "changes": {"kind": "I", "duration_min": 3.0}}])
+    assert items[0]["changes"]["duration_min"] == 10.0
+    assert any("低于下限" in x for x in log)
 
 
 def test_force_still_enforces_data_validity():

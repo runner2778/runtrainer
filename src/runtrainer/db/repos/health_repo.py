@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from ..database import get_conn, row_to_dict
+from ..database import begin_immediate, get_conn, row_to_dict
 
 HEALTH_FIELDS = (
     "date", "source", "sleep_start_ts", "sleep_end_ts", "sleep_duration_s", "deep_s",
@@ -18,6 +18,7 @@ _INSERTABLE = tuple(f for f in HEALTH_FIELDS if f != "date")
 def upsert_daily_health(date: str, fields: dict) -> dict:
     """合并写入：已有行保留旧值，新值仅覆盖非 NULL 字段。"""
     with get_conn() as conn:
+        begin_immediate(conn)
         existing = row_to_dict(
             conn.execute("SELECT * FROM daily_health WHERE date = ?", (date,)).fetchone()
         )

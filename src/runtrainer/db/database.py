@@ -42,3 +42,13 @@ def migrate() -> None:
 
 def row_to_dict(row: sqlite3.Row | None) -> dict | None:
     return dict(row) if row is not None else None
+
+
+def begin_immediate(conn: sqlite3.Connection) -> None:
+    """显式开写事务：把「先 SELECT 再 INSERT/UPDATE」整段锁住。
+
+    默认隔离级别下 SELECT 不开事务，两个线程同时 upsert 同一 key 时都会
+    读到「不存在」，后插入的一方撞 UNIQUE 抛 IntegrityError。
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")

@@ -203,3 +203,74 @@ def workout_auto_done(planned_rows: list[dict], runs_day: dict[str, float]) -> s
                 done.add(w["id"])
             pool[0] = take - matched
     return done
+
+
+# ---- 强度加权负荷（AU）与 CTL/ATL/TSB ----
+# 里程制 ACWR 把 40km 轻松跑和 40km 间歇看成同一件事。这里用个人 %HRmax 的
+# 平方给时长加权（相对代谢代价近似），缺失心率时按时长折算，保证跨课可比。
+# 量纲对齐佳明/Strava：一次 60 分钟轻松跑约 22 点负荷，CTL/ATL 落在几十的量级
+LOAD_SCALE = 1.0
+EASY_INTENSITY = 0.60          # 无心率时的等效强度（轻松跑）
+
+
+def session_load(s: dict, max_hr: float | None = None) -> float:
+    """单次训练负荷：分钟 × (%HRmax)² × LOAD_SCALE；无心率按轻松强度折算。"""
+    mins = float(s.get("duration_min") or 0)
+    if mins <= 0:
+        return 0.0
+    hr = s.get("avg_hr")
+    mh = max_hr or s.get("max_hr")
+    if hr and mh and float(mh) > 0:
+        pct = min(1.0, max(0.35, float(hr) / float(mh)))
+        return mins * pct * pct * LOAD_SCALE
+    return mins * EASY_INTENSITY * EASY_INTENSITY * LOAD_SCALE
+
+
+def daily_load(sessions: list[dict], max_hr: float | None = None) -> dict[date, float]:
+    out: dict[date, float] = {}
+    for s in sessions:
+        d = _d(s["date"])
+        out[d] = out.get(d, 0.0) + session_load(s, max_hr)
+    return out
+
+
+def load_acwr(sessions: list[dict], ref_date: date,
+              max_hr: float | None = None) -> dict | None:
+    """强度加权版急慢性负荷比（7 天 / 28 天周均）。口径与 acwr() 一致，只换计量。"""
+    daily = daily_load(sessions, max_hr)
+    acute = sum(v for d, v in daily.items()
+                if ref_date - timedelta(days=6) <= d <= ref_date)
+    chronic = sum(v for d, v in daily.items()
+                  if ref_date - timedelta(days=27) <= d <= ref_date) / 4.0
+    if chronic <= 0:
+        return None
+    return {"acute": round(acute, 1), "chronic": round(chronic, 1),
+            "ratio": round(acute / chronic, 2)}
+
+
+def pmc(sessions: list[dict], ref_date: date, max_hr: float | None = None,
+        days: int = 84, ctl_days: int = 42, atl_days: int = 7) -> list[dict]:
+    """负荷管理曲线：CTL（长期体能）/ATL（短期疲劳）/TSB（状态）按天迭代。
+
+    缺训练日记 0（休息日不训练就是零负荷）。TSB = 昨日 CTL − 昨日 ATL，
+    正值代表新鲜、负值代表疲劳累积。
+    """
+    daily = daily_load(sessions, max_hr)
+    if not daily:
+        return []
+    start = ref_date - timedelta(days=days - 1)
+    cur = min(daily) if min(daily) < start else start
+    ctl = atl = 0.0
+    out: list[dict] = []
+    d = cur
+    while d <= ref_date:
+        load = daily.get(d, 0.0)
+        tsb = ctl - atl
+        if d >= start:
+            out.append({"date": d.isoformat(), "load": round(load, 1),
+                        "ctl": round(ctl, 1), "atl": round(atl, 1),
+                        "tsb": round(tsb, 1)})
+        ctl += (load - ctl) / ctl_days
+        atl += (load - atl) / atl_days
+        d += timedelta(days=1)
+    return out

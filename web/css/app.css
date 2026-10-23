@@ -1,6 +1,8 @@
 ﻿/* ============ 设计令牌 ============ */
 :root {
   --font: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --sidebar-w: 200px;   /* 侧栏宽度（布局令牌，data-sidebar 覆盖） */
+  --overlay: 1;         /* 卡片/侧栏不透明度遮罩 0~1；背景壁纸下 <1 透出背景 */
 
   /* 训练类型固定色（勿随筛选重排） */
   --kind-e: #2a78d6;
@@ -69,7 +71,11 @@
 html, body { height: 100%; }
 body {
   font-family: var(--font);
-  background: var(--bg);
+  background-color: var(--bg);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
   color: var(--text);
   display: flex;
   overflow: hidden;
@@ -81,9 +87,9 @@ button { font-family: inherit; cursor: pointer; }
 
 /* ============ 布局 ============ */
 .sidebar {
-  width: 200px;
+  width: var(--sidebar-w, 200px);
   flex-shrink: 0;
-  background: var(--bg-card);
+  background: color-mix(in srgb, var(--bg-card) calc(var(--overlay, 1) * 100%), transparent);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -111,7 +117,7 @@ button { font-family: inherit; cursor: pointer; }
 
 /* ============ 组件 ============ */
 .card {
-  background: var(--bg-card);
+  background: color-mix(in srgb, var(--bg-card) calc(var(--overlay, 1) * 100%), transparent);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 16px;
@@ -735,3 +741,72 @@ table th { border-bottom: 1.5px solid var(--border-strong); }
 .vdt-mx tbody tr:hover { background: var(--bg-hover); }
 .vdt-mx tbody tr.cur { background: color-mix(in srgb, var(--accent) 15%, transparent); font-weight: 700; }
 .vdt-mx tbody tr.cur td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+
+/* ============ 可定制布局覆盖层（主题皮肤 data-radius / data-sidebar / data-density） ============ */
+[data-sidebar="compact"] { --sidebar-w: 180px; }
+[data-sidebar="wide"] { --sidebar-w: 240px; }
+
+[data-density="compact"] .card { padding: 10px; margin-bottom: 10px; }
+[data-density="compact"] .form-row { margin-bottom: 8px; }
+[data-density="comfy"] .card { padding: 22px; margin-bottom: 22px; }
+[data-density="comfy"] .form-row { margin-bottom: 18px; }
+
+/* 圆润观感：覆盖「机械风」层的 2–4px 小圆角 */
+[data-radius="round"] .card { border-radius: 12px; }
+[data-radius="round"] .btn { border-radius: 8px; }
+[data-radius="round"] input,
+[data-radius="round"] select,
+[data-radius="round"] textarea { border-radius: 8px; }
+[data-radius="round"] .sidebar nav a { border-radius: 8px; }
+[data-radius="round"] .sidebar nav a.active::before { display: none; }
+[data-radius="round"] .banner { border-radius: 10px; }
+[data-radius="round"] .toast { border-radius: 10px; }
+[data-radius="round"] .badge { border-radius: 6px; }
+[data-radius="round"] .stat { border-radius: 8px; }
+[data-radius="round"] .modal { border-radius: 12px; }
+[data-radius="round"] .chat-bubble { border-radius: 12px; }
+[data-radius="round"] .calendar .day { border-radius: 8px; }
+[data-radius="round"] .progress,
+[data-radius="round"] .progress-fill { border-radius: 999px; }
+[data-radius="round"] .vdt-scroll,
+[data-radius="round"] .vdt-z,
+[data-radius="round"] .vdt-chip { border-radius: 8px; }
+
+/* ============ 主题皮肤编辑器（设置页） ============ */
+.skin-list { display: flex; flex-direction: column; gap: 8px; }
+.skin-item {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-hover);
+}
+.skin-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.skin-swatches { display: flex; gap: 3px; }
+.skin-swatches .sw { width: 16px; height: 16px; border-radius: 3px; border: 1px solid var(--border); }
+.skin-name { flex: 1; font-weight: 600; min-width: 80px; }
+.skin-editor {
+  margin-top: 14px; padding: 14px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-hover);
+}
+.skin-editor h3 { margin-bottom: 12px; }
+.color-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.color-cell { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.color-cell input[type=color] {
+  width: 34px; height: 26px; padding: 0; border: 1px solid var(--border);
+  border-radius: 4px; background: none; cursor: pointer; flex-shrink: 0;
+}
+.color-cell span { font-size: 12px; color: var(--text-muted); }
+
+/* 取景框：与窗口同比例，里面就是壁纸的实际裁切；拖动取景 / 滚轮缩放 */
+.frame-box {
+  position: relative; width: 100%; max-width: 460px; margin-top: 6px;
+  border: 1px solid var(--border); border-radius: 6px; overflow: hidden;
+  background-color: var(--bg); background-repeat: no-repeat;
+  cursor: grab; touch-action: none; user-select: none;
+}
+.frame-box:active { cursor: grabbing; }
+.frame-tag {
+  position: absolute; left: 8px; bottom: 6px;
+  font-size: 11px; color: #fff; background: rgba(0, 0, 0, .45);
+  padding: 2px 6px; border-radius: 4px; pointer-events: none;
+}

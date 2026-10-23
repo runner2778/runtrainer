@@ -30,6 +30,10 @@ HEALTH_MAX_BACKFILL_DAYS = 365
 # 调用，单轮拉完会超时/限流 → 每轮最多 HEALTH_DAYS_PER_SYNC 天，
 # 分多轮逐步回填一年（每轮断点推进，可断点续传）
 HEALTH_DAYS_PER_SYNC = 90
+# 同一健康日连续这么多轮拉取失败后跳过它（否则断点会永久卡在失败日）
+HEALTH_RETRY_LIMIT = 3
+# 不足这个时长的记录视为误触（手表刚开就停；真实库里的误触都在 45 秒内）
+MIN_VALID_DURATION_S = 45
 # 新活动详情回填窗口：与概要拉取范围一致（一年）——用户要求历史数据
 # 具体到圈/课程，只回填半年会让更早的活动没有结构，课程识别只剩平均配速
 DETAIL_BACKFILL_WINDOW_DAYS = 365
@@ -37,6 +41,48 @@ DETAIL_BACKFILL_WINDOW_DAYS = 365
 # 会反复重试同一批活动（每次最长 ~2×超时）。失败后 X 秒内跳过分析，
 # 只把失败原因写日志——同步本身已不被分析阻塞（分析在后台线程跑）。
 AUTO_ANALYZE_COOLDOWN_S = 600
+
+# 登录失败退避：账号被锁/密码错误/风控（ACCOUNT_LOCKED、401、403、429）时，
+# 每 5 分钟一轮的自动同步会不停重试密码登录，反而延长锁定时间 → 指数退避。
+AUTH_BACKOFF_BASE_S = 600
+AUTH_BACKOFF_MAX_S = 3600
+_AUTH_ERROR_MARKERS = ("account_locked", "401", "unauthorized", "invalid username",
+                       "403", "cloudflare", "429", "too many login")
+_auth_state_lock = threading.Lock()
+_auth_fail_count = 0
+_auth_block_until = 0.0
+_auth_last_error = ""
+
+
+def _is_auth_error(msg: str) -> bool:
+    m = msg.lower()
+    return any(k in m for k in _AUTH_ERROR_MARKERS)
+
+
+def _auth_backoff_remaining() -> float:
+    with _auth_state_lock:
+        return _auth_block_until - time.time()
+
+
+def _note_auth_success() -> None:
+    global _auth_fail_count, _auth_block_until, _auth_last_error
+    with _auth_state_lock:
+        _auth_fail_count, _auth_block_until, _auth_last_error = 0, 0.0, ""
+
+
+def _note_auth_failure(err: str) -> None:
+    global _auth_fail_count, _auth_block_until, _auth_last_error
+    if not _is_auth_error(err):
+        return
+    with _auth_state_lock:
+        _auth_fail_count += 1
+        wait = min(AUTH_BACKOFF_MAX_S,
+                   AUTH_BACKOFF_BASE_S * 2 ** (_auth_fail_count - 1))
+        _auth_block_until = time.time() + wait
+        _auth_last_error = err
+    log.warning("Garmin 登录失败（连续 %d 次），%d 秒内不再重试登录：%s",
+                _auth_fail_count, wait, err)
+
 
 # 后台自动分析互斥（进程内）：并发同步只允许一个分析线程
 _auto_analyze_lock = threading.Lock()
@@ -62,11 +108,8 @@ def _auto_analyze_worker() -> None:
         log.warning("同步后自动分析失败（后台，非致命，%ds 内不再重试）: %s",
                     AUTO_ANALYZE_COOLDOWN_S, e)
         try:
-            # 写失败冷却时间（重读合并：主流程可能刚推进过游标/last_stats）
-            state = sync_repo.get_sync_state(SOURCE)
-            meta = json.loads(state["meta_json"]) if state["meta_json"] else {}
-            meta["analysis_fail_ts"] = time.time()
-            sync_repo.set_sync_state(SOURCE, meta=meta)
+            # 只原子更新冷却时间戳（读-合并-写）：主流程可能刚推进过游标
+            sync_repo.merge_sync_meta(SOURCE, {"analysis_fail_ts": time.time()})
         except Exception:
             pass
     finally:
@@ -119,6 +162,8 @@ def _activity_to_row(a: RawActivity) -> dict:
         "feel": activity_edit.norm_feel(a.feel),
         "rpe": activity_edit.norm_rpe(a.rpe),
         "laps_json": json.dumps(a.laps, ensure_ascii=False) if a.laps else None,
+        # 列表概要不知道有没有采样曲线；这个 0 不会冲掉已回填的 1（activity_repo
+        # 的 upsert 有「采样标志不降级」收口，见迁移 0014）
         "has_samples": 0,
     }
 
@@ -138,10 +183,23 @@ def _health_to_fields(h: RawDailyHealth) -> dict:
 def sync_all() -> dict:
     """完整同步。成功更新断点 meta；失败记录 error（保留断点）后抛 AdapterError。"""
     try:
+        left = _auth_backoff_remaining()
+        if left > 0:
+            raise AdapterError(
+                f"Garmin 登录失败（连续 {_auth_fail_count} 次），已暂停自动重试，"
+                f"{int(left // 60) + 1} 分钟后恢复。上次原因：{_auth_last_error}"
+            )
         # get_adapter 在 try 内：未配置账号等前置失败也要写入 sync_state，
         # 否则 UI 看不到任何失败迹象（此前静默显示"正常"）。
         adapter = get_adapter()
-        adapter.login()
+        try:
+            adapter.login()
+        except Exception as e:
+            # 只对登录失败退避：已登录后的业务错误（单条活动/健康拉取失败）
+            # 不该冻结后续同步
+            _note_auth_failure(str(e))
+            raise
+        _note_auth_success()
         stats = {"profile": False, "activities": 0, "health_days": 0}
 
         # 1) 档案：真实适配器以新数据覆盖（含身高体重/vo2max），
@@ -179,10 +237,27 @@ def sync_all() -> dict:
         since = datetime.fromtimestamp(since_ts - 86400, timezone.utc)  # 重叠 1 天防漏
         # fetch_activities 内部按 Garmin 页偏移翻页拉全量（历史不再被截断）
         created = 0
+        skipped = 0
         for a in adapter.fetch_activities(since, limit=100):
+            # 误触记录（手表刚开始就按停：真实库有 11 条 <60 秒、2 条 0 距离）
+            # 不计入训练量，也不该进能力评估
+            if (a.duration_s or 0) < MIN_VALID_DURATION_S or (a.distance_m or 0) <= 0:
+                skipped += 1
+                continue
             _, is_new = activity_repo.upsert_activity(_activity_to_row(a))
             created += 1 if is_new else 0
         stats["activities"] = created
+        if skipped:
+            stats["activities_skipped"] = skipped
+
+        # 2.2) 课表-活动自动配对（只补空值；执行率/周报/AI 复盘依赖它）
+        if not settings_service.is_mock_mode():
+            try:
+                linked = _auto_link_plan_activities(dates.today())
+                if linked:
+                    stats["plan_linked"] = linked
+            except Exception as e:
+                log.warning("课表-活动配对失败（非致命）: %s", e)
 
         # 2.5) 详情回填：采样曲线（心率/配速/步频）+ 训练内容分段
         #      （间歇/休息识别）。仅真实模式；窗口内「新活动 + 已存但缺详情
@@ -198,6 +273,20 @@ def sync_all() -> dict:
                 filled = _backfill_activity_details(missing)
                 if filled:
                     stats["details_backfilled"] = filled
+
+        # 2.6) 分段规则升级：用库里已有采样重算窗口内活动的跑/休息/缓和结构
+        #      （纯本地计算，不联网）。只在版本号落后时整轮做一次，失败不
+        #      推进版本号，下轮重试。
+        if not settings_service.is_mock_mode():
+            from ..domain.workout_analysis import STRUCTURE_VERSION
+            if int(meta.get("structure_version") or 0) < STRUCTURE_VERSION:
+                try:
+                    refreshed = _refresh_structures(cutoff)
+                    meta["structure_version"] = STRUCTURE_VERSION
+                    if refreshed:
+                        stats["structures_refreshed"] = refreshed
+                except Exception as e:
+                    log.warning("分段结构重算失败（非致命，下轮重试）: %s", e)
 
         # 3) 每日健康（断点：上次健康同步日期；回溯上限一年、每轮 90 天分批）
         last_health = meta.get("last_health_date")
@@ -219,8 +308,35 @@ def sync_all() -> dict:
                 stats["health_days"] += 1
                 pulled.append(h.date)
             if pulled:
-                meta["last_health_date"] = max(pulled).isoformat()
-                if end < dates.today():
+                # 断点只推进到「自 start 起连续成功」的最后一天。适配器会跳过
+                # 单日失败并承诺下轮重拉，此前按 max(pulled) 推进，断点越过
+                # 失败日后那一天就永久不再拉取（健康数据留永久空洞）。
+                got = set(pulled)
+                cursor = None
+                d = start
+                while d <= end and d in got:
+                    cursor = d
+                    d += timedelta(days=1)
+                if cursor is not None:
+                    meta["last_health_date"] = cursor.isoformat()
+                blocker = d if d <= end else None
+                if blocker is None:
+                    meta["health_retry_date"] = None
+                    meta["health_retry_count"] = 0
+                else:
+                    same = meta.get("health_retry_date") == blocker.isoformat()
+                    tries = int(meta.get("health_retry_count") or 0) + 1 if same else 1
+                    if tries >= HEALTH_RETRY_LIMIT:
+                        # 同一天连续多轮失败：跳过，避免整段回溯永久卡死
+                        log.warning("健康日 %s 连续 %d 轮失败，断点跳过该日",
+                                    blocker, tries)
+                        meta["last_health_date"] = blocker.isoformat()
+                        meta["health_retry_date"] = None
+                        meta["health_retry_count"] = 0
+                    else:
+                        meta["health_retry_date"] = blocker.isoformat()
+                        meta["health_retry_count"] = tries
+                if meta.get("last_health_date") and end < dates.today():
                     stats["health_backfill"] = \
                         f"回溯中：已到 {meta['last_health_date']}，再点同步继续分批回拉"
 
@@ -275,6 +391,7 @@ def sync_all() -> dict:
                 or stats.get("health_error") or stats.get("plan_rebuilt")
                 or stats.get("mock_purged") or stats.get("auto_analysis")
                 or stats.get("health_backfill") or stats.get("details_backfilled")
+                or stats.get("structures_refreshed")
                 or stats.get("max_hr_inferred")):
             if meta.get("last_stats"):
                 stats = {k: v for k, v in meta["last_stats"].items()
@@ -282,7 +399,16 @@ def sync_all() -> dict:
                                  or k.startswith("max_hr_")
                                  or k in ("health_purged", "mock_purged"))}
         meta["last_stats"] = stats
-        sync_repo.set_sync_state(SOURCE, meta=meta, error=None)
+        # 只提交本函数负责的三个键：分析线程同时写的 last_analysis_act_ts /
+        # analysis_fail_ts 不能被这份启动时的旧快照覆盖
+        sync_repo.merge_sync_meta(SOURCE, {
+            "cursor_ts": meta["cursor_ts"],
+            "last_stats": stats,
+            **{k: meta[k] for k in
+               ("last_health_date", "health_retry_date", "health_retry_count",
+                "structure_version")
+               if k in meta},
+        })
         log.info("Garmin 同步完成: %s", stats)
         return stats
     except Exception as e:
@@ -330,6 +456,20 @@ def _save_activity_detail(detail: RawActivity, structure: list[dict]) -> int:
             for s in detail.samples
         ])
     return aid
+
+
+def _refresh_structures(cutoff_ts: int) -> int:
+    """用库内采样重算分段结构（分段规则升级后的一次性回填，不联网）。"""
+    from ..domain.workout_analysis import analyze_structure
+    refreshed = 0
+    for a in activity_repo.list_structure_refresh_rows(cutoff_ts, SOURCE):
+        laps = json.loads(a["laps_json"]) if a["laps_json"] else []
+        samples = activity_repo.get_samples(a["id"])
+        structure = analyze_structure(laps, a["duration_s"], a["distance_m"], samples=samples)
+        activity_repo.update_structure(
+            a["id"], json.dumps(structure, ensure_ascii=False) if structure else None)
+        refreshed += 1
+    return refreshed
 
 
 def _backfill_activity_details(missing: list[dict]) -> int:
@@ -383,6 +523,45 @@ def _backfill_activity_details(missing: list[dict]) -> int:
         for n in ex.map(_fill_one, missing):
             filled += n
     return filled
+
+
+def _auto_link_plan_activities(today: date) -> int:
+    """把过期课表与实际跑步按日配对，补 completed_activity_id。
+
+    读取侧的 auto_done 只影响显示，库里始终是空的（真实库 5631 节课只有 4 条
+    关联）——执行率、周报、AI 复盘都拿不到「哪节课被哪次跑完成」。这里只补
+    空值、只处理已过去的日期，不覆盖手动标记，也不改 status。
+    """
+    from ..db.repos import plan_repo
+    from ..domain import load_metrics
+    plan = plan_repo.get_active_plan()
+    if not plan:
+        return 0
+    end = (today - timedelta(days=1)).isoformat()
+    if end < plan["start_date"]:
+        return 0
+    todo = [w for w in plan_repo.get_workouts(plan["id"], plan["start_date"], end)
+            if not w.get("completed_activity_id") and w.get("status") != "skipped"
+            and (w.get("distance_km") or 0) > 0]
+    if not todo:
+        return 0
+    by_day: dict[str, list[dict]] = {}
+    for a in activity_repo.list_activities(plan["start_date"], end, limit=1000):
+        if not (a.get("distance_m") and load_metrics.is_running(a.get("sport"))):
+            continue
+        day = dates.ts_to_date(a["start_ts"]).isoformat()
+        by_day.setdefault(day, []).append(a)
+    linked = 0
+    for w in todo:
+        cands = by_day.get(w["date"]) or []
+        if not cands:
+            continue
+        best = max(cands, key=lambda a: a.get("distance_m") or 0)
+        need_m = max(0.8, float(w["distance_km"]) * 0.5) * 1000
+        if (best.get("distance_m") or 0) >= need_m:
+            if plan_repo.link_completed_activity(w["id"], best["id"]):
+                linked += 1
+    return linked
 
 
 def _fetch_health_chunks(adapter: GarminAdapter, start: date, end: date) -> list[RawDailyHealth]:

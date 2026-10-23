@@ -15,12 +15,17 @@ def test_matrix_covers_full_range_in_steps_of_one():
 
 
 def test_matrix_paces_are_ordered_within_and_across_rows():
-    """行内：同一档 E 慢端 > 快端，且 M>T1>T>I>R（%VDOT 越高配速越快）；
-    行间：VDOT 越高，同一区间的配速越快（秒/公里越小）。"""
+    """行内：同一档 E 慢端 > 快端，且 M>=T1>T>I>R（%VDOT 越高配速越快）；
+    行间：VDOT 越高，同一区间的配速越快（秒/公里越小）。
+
+    M 与 T1 之间用 >=：M 是「全马等效配速」（原表 M 列就是这么定的，反推 % 随
+    档位从 80.5% 漂到 84%），到 VDOT≥82 与 T1=84% 的巡航阈配速重合——这是丹
+    尼尔斯模型自身在高档位的性质，不是取值错误；M 仍严格慢于 T。
+    """
     rows = tt.vdot_matrix()
     for r in rows:
         assert r["E"][0] > r["E"][1]                       # 慢端 > 快端（s/km）
-        assert r["M"] > r["T1"] > r["T"] > r["I"] > r["R"]
+        assert r["M"] >= r["T1"] > r["T"] > r["I"] > r["R"]
     for a, b in zip(rows, rows[1:]):
         for k in ("M", "T1", "T", "I", "R"):
             assert b[k] < a[k]
@@ -213,7 +218,7 @@ def test_bridge_get_vdot_table_envelope():
     d = res["data"]
     assert d["vdot"] == tt.VDOT_DEFAULT      # 空库：无课表无预估 → 默认档
     assert d["vdot_source"] == "default"
-    assert len(d["zones"]) == 6 and len(d["matrix"]) == 56
+    assert len(d["zones"]) == 5 and len(d["matrix"]) == 56
     assert set(d["equivalent"]) == {"5K", "10K", "半马", "全马"}
 
 

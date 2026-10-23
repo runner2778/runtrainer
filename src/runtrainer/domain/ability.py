@@ -47,6 +47,11 @@ TREND_MIN_HR = 100  # 跑中平均心率低于此值视为传感器异常/GPS �
 TREND_MIN_HR_SPAN = 20  # 样本心率跨度太窄的回归无外推意义
 TREND_MAX_EXTRAP_BPM = 10  # 目标心率超出样本最大心率的外推上限；超出则弃用趋势
 # 分量（E 区样本外推 20+ bpm 不可靠；跑过真 T 跑、样本覆盖 88% HRmax 时才生效）
+# 采样缺口（停表/暂停/丢点）判定：相邻样本间隔超过 max(10s, 5×中位间隔)
+# 视为断档，断档期间不计距离、不计时间。两个常量放这里而不是 evidence.py，
+# 因为 evidence 单向依赖 ability（反过来的 import 会成环）。
+SAMPLE_GAP_MIN_S = 10.0
+SAMPLE_GAP_MEDIAN_MULT = 5.0
 # 间歇 work 段长度区间（米）
 WORK_SEG_RANGE_M = (300.0, 2000.0)
 SPRINT_SEG_MAX_M = 500.0  # ≤500m 的 work 段按冲刺（R）强度反算，否则按间歇（I）
@@ -561,10 +566,26 @@ def _best_effort_windows(samples: list[dict], max_hr: float | None,
     [0.97, 1.12]×标准之间时按「每米用时」比较——直接比总耗时会让刚好
     压到区间下沿的短窗口假快。前缀和 O(n) 双指针：覆盖 <0.97×标准时右端
     前进，>1.12×标准时左端前进直到窗口重新落回区间或右端到头。
+
+    采样缺口（停表/暂停）不计距离也不计时间：缺口说明那段时间没在跑，
+    照常累加会让窗口用时被撑大、距离又被缺口后那个样本的速度凭空补上，
+    越快的长窗口越吃亏（真实库 id=233：557 s 空档被当成 0.69 m/s 跑出
+    384 m，17 km 的跑步里「最快 15K」比全程均速还慢，VDOT 被压到 41.3）。
     """
     n = len(samples)
     if n < 2:
         return {}
+    gaps: list[float] = []
+    t_prev: float | None = None
+    for s in samples:
+        t = float(s.get("t_offset_s") or 0)
+        if t_prev is not None and t > t_prev:
+            gaps.append(t - t_prev)
+        t_prev = t
+    gap_limit = SAMPLE_GAP_MIN_S
+    if gaps:
+        med = sorted(gaps)[len(gaps) // 2]
+        gap_limit = max(gap_limit, SAMPLE_GAP_MEDIAN_MULT * med)
     # 前缀：pd[k]/pt[k] = 前 k 个样本累计距离/时间；ph/pc 为累计心率与样本数
     pd = [0.0] * (n + 1)
     pt = [0.0] * (n + 1)
@@ -577,8 +598,10 @@ def _best_effort_windows(samples: list[dict], max_hr: float | None,
         dt = (t - t_prev) if t_prev is not None else 0
         if dt < 0:  # 异常时间戳回退视为 0
             dt = 0
+        if dt > gap_limit:  # 停表/暂停：不计时也不补距离
+            dt = 0.0
         pd[i + 1] = pd[i] + (max(spd, 0) * dt if t_prev is not None else 0)
-        pt[i + 1] = t
+        pt[i + 1] = pt[i] + (dt if t_prev is not None else 0)
         hr = s.get("hr")
         ph[i + 1] = ph[i] + (float(hr) if hr else 0)
         pc[i + 1] = pc[i] + (1 if hr else 0)
@@ -941,6 +964,33 @@ def _recent_efforts_evidence(year_bests: list[dict] | None,
     return {"vdot": round(v, 1), "n_efforts": len(recs),
             "distance": label.get("distance"), "age": int(min(a for _, a in recs)),
             "best_seconds": label.get("best_seconds")}
+
+
+def _verified_effort_floor(year_bests: list[dict] | None, label: str,
+                           as_of: date | None = None,
+                           window_days: int | None = None) -> dict | None:
+    """同距离「近期真跑出来过」的最快分段，作为该距离预测的下限。
+
+    预测比一次已完成的实测还慢是自相矛盾：10 公里里切出 17:25 的五公里
+    分段（2026-10-11 实报），五公里预测却给 18:12。分段是「至少这么强」
+    的证据而非上限——它来自轻松跑的滑窗，跑者当时并没有全力，所以只作
+    下限、只抬不压，不会把预测推到跑不出来的程度。
+    来源限 effort（比赛另有比赛通道）；窗口同 EFFORT_WINDOW_DAYS——
+    更旧的分段可能对应已退化的状态，拿它钉住当下水平不安全。
+    """
+    if not year_bests:
+        return None
+    span = window_days if window_days else EFFORT_WINDOW_DAYS
+    best = None
+    for r in year_bests:
+        if (r.get("source") != "effort" or r.get("distance") != label
+                or not r.get("vdot")):
+            continue
+        if _rec_age_days(r, as_of) > span:
+            continue
+        if best is None or r["vdot"] > best["vdot"]:
+            best = r
+    return best
 
 
 def _weighted(components: list[dict]) -> float | None:
@@ -1412,6 +1462,8 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
     - 比赛少≠信息少：训练证据（503 次活动 / 620k 样本点）决定中心与密度。
     - 无比赛上限锚定：次全力比赛不进通道，中心值由当前训练证据主导。
     - 隐性 PB：训练证据显示的水平高于官方 PB 时，预测就取证据水平。
+    - 实测下限：预测不慢于近 30 天真跑出过的同距离分段（同一份数据里的
+      实测比模型合成值更硬；只抬不压，见 _verified_effort_floor）。
     """
     as_of = as_of or date.today()
     max_hr = estimate_max_hr(profile_max_hr, activities)
@@ -1547,6 +1599,7 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
     base_vo2 = round(float(vo2max), 1) if vo2max else None
     predictions = {}
     vdot_labels = {}
+    floors = []
     for label, dist in vd.DISTANCES.items():
         v_at = _label_vdot(label)
         if v_at is None:
@@ -1558,6 +1611,13 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
         # （偏差：全开比赛学习，收缩后应用）
         v_at = round(v_at + plan_adj + trend_adj
                      + personal.bias_applied(personal_history or [], label), 1)
+        # 实测下限：近期真跑出过的同距离最快分段抬住预测（只抬不压）。
+        # 放在各项调整之后——要守的不变量是「最终预测不慢于已完成的实测」，
+        # 不必去猜执行度/趋势/偏差该不该作用到那条实测上。
+        floor = _verified_effort_floor(year_bests, label, as_of)
+        if floor and float(floor["vdot"]) > v_at:
+            floors.append((label, floor, v_at))
+            v_at = round(float(floor["vdot"]), 1)
         vdot_labels[label] = v_at
         predictions[label] = vd.predict_time(dist, v_at)
 
@@ -1648,6 +1708,15 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
                                             for l, b in applied_bias.items())
                                   + f"（按近 {len(personal_history or [])} 场真实比赛"
                                     f"的预测误差学习）"})
+    if floors:
+        details.append({
+            "source": "近期实测下限",
+            "detail": "；".join(
+                f"{l} 近 {int(_rec_age_days(r, as_of))} 天真跑出过 "
+                f"{_fmt_time(r['best_seconds'])} 的分段（等效 VDOT {r['vdot']:.1f}），"
+                f"预测原为 {_fmt_time(vd.predict_time(vd.DISTANCES[l], before))} 已抬到不低于它"
+                for l, r, before in floors),
+        })
     if se > 0:
         details.append({"source": "预测区间依据",
                         "detail": (f"执行噪声与证据密度标准误 {se:.2f} 合成"

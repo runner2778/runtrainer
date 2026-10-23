@@ -314,3 +314,64 @@ def test_pipeline_fresh_race_dominates_when_disagreeing():
     pred_v = vd.estimate_vdot(5000, est["predictions"]["5K"])
     assert abs(pred_v - race_v) < 0.1             # SPAN=4 时这里差 0.9 VDOT
 
+
+# ---- 批36：成绩预测不能比「近期真跑出过的分段」还慢 ----
+
+def _effort(days_ago, label, vdot_val):
+    """近一年最佳里的一条分段记录（source=effort，时间由 VDOT 反推）。"""
+    d = dates.today() - timedelta(days=days_ago)
+    return {"distance": label, "best_seconds": vd.predict_time(5000, vdot_val),
+            "date": d.isoformat(), "source": "effort", "vdot": vdot_val,
+            "name": f"{label}最快段"}
+
+
+def test_verified_effort_floor_gates_source_distance_and_age():
+    """下限只认「近期 + 同距离 + 分段」的记录：比赛走比赛通道、别的距离
+    不越界、过期分段不拿来钉当下水平；同日多条取最快。"""
+    yb = [
+        _effort(1, "5K", 58.5),
+        _effort(3, "5K", 57.0),
+        {**_effort(1, "5K", 62.0), "source": "race"},
+        _effort(1, "10K", 64.0),
+        _effort(200, "5K", 65.0),
+    ]
+    f = ab._verified_effort_floor(yb, "5K", dates.today())
+    assert f and f["vdot"] == 58.5                # 更快的比赛、更快的过期段都不算
+    assert ab._verified_effort_floor(yb, "半马", dates.today()) is None
+    assert ab._verified_effort_floor([], "5K", dates.today()) is None
+    # 只剩过期分段时窗口挡掉（30 天）——已退化的状态不能钉住当下水平
+    stale = [r for r in yb if r["vdot"] == 65.0]
+    assert ab._verified_effort_floor(stale, "5K", dates.today()) is None
+    assert ab._verified_effort_floor(stale, "5K", dates.today(),
+                                     window_days=365) is not None
+
+
+def test_pipeline_prediction_never_slower_than_recent_segment():
+    """预测不能慢于一次已完成的实测：10 公里里切出 17:25 的五公里分段，
+    五公里预测却给 18:12（真实库 2026-10-11 实报）。训练通道里的弱分量
+    （日常跑步最快分段）把该距离拖到实测之下时，用实测兜底抬住——只抬
+    不压，且只动同距离。"""
+    base = _interval_acts(6, 12)
+    plain = ab.compute_ability(base, None, MAX_HR, personal_history=[])
+    before = vd.estimate_vdot(5000, plain["predictions"]["5K"])
+    seg_v = round(before + 4.0, 1)                # 实测明显强于训练通道
+
+    est = ab.compute_ability(base, None, MAX_HR, personal_history=[],
+                             year_bests=[_effort(1, "5K", seg_v)])
+    after = vd.estimate_vdot(5000, est["predictions"]["5K"])
+    assert after >= seg_v - 0.2                   # 不慢于实测
+    for k in ("10K", "半马", "全马"):              # 别的距离一点不动
+        assert est["predictions"][k] == plain["predictions"][k]
+    assert any(e["source"] == "近期实测下限" for e in est["evidence"])
+
+    # 只抬不压：实测比预测慢时下限不参与（否则会把预测拉回去）
+    slow = ab.compute_ability(base, None, MAX_HR, personal_history=[],
+                              year_bests=[_effort(1, "5K", round(before - 4.0, 1))])
+    assert slow["predictions"]["5K"] == plain["predictions"]["5K"]
+    assert not any(e["source"] == "近期实测下限" for e in slow["evidence"])
+
+    # 过期分段同样不参与：能力会退化，两个月前的分段不能钉住今天
+    old = ab.compute_ability(base, None, MAX_HR, personal_history=[],
+                             year_bests=[_effort(200, "5K", round(before + 4.0, 1))])
+    assert old["predictions"]["5K"] == plain["predictions"]["5K"]
+

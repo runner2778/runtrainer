@@ -9,14 +9,26 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
-from openai import OpenAI
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    InternalServerError,
+    OpenAI,
+    RateLimitError,
+)
 
 log = logging.getLogger(__name__)
 
+# 传输层抖动才重试：断链/超时/限流/服务端 5xx。参数错误、鉴权失败、
+# 额度用尽等重试也不会变好，直接抛给上层提示用户。
+TRANSIENT_ERRORS = (APIConnectionError, APITimeoutError, RateLimitError, InternalServerError)
+RETRY_BACKOFF_S = (1.5, 4.0)
+
 BASE_URL = "https://api.deepseek.com"
 DEFAULT_MODEL = "deepseek-v4-pro"
-FALLBACK_MODEL = "deepseek-v4-flash"
+FALLBACK_MODEL = "deepseek-flash"
 MAX_TOKENS = 4096
 TEMPERATURE = 0.3
 TIMEOUT_S = 120
@@ -33,7 +45,10 @@ PROVIDERS: dict[str, dict] = {
     "deepseek": {
         "label": "DeepSeek（按量付费）",
         "base_url": BASE_URL,
-        "models": ["deepseek-v4-pro", "deepseek-v4-flash"],
+        # deepseek-flash 是现役快档（2026-09-10 起即 V4.1 Flash，2026-10-17 更新到
+        # V4.1-Flash-1017，带视觉）；deepseek-v4-flash 已于 2026-09-10 下线，
+        # 旧名仅被 API 重定向到同一模型，故不再作为可选模型。
+        "models": ["deepseek-v4-pro", "deepseek-flash"],
         "max_tokens": 8192,
         "needs_key": True,
         "hint": "Key 在 platform.deepseek.com 注册后获取，按 token 计费。",
@@ -89,6 +104,19 @@ def _clean_json_text(text: str) -> str:
     return t
 
 
+def _create_with_retry(client: OpenAI, kwargs: dict):
+    """建请求；仅对传输层抖动退避重试，其余异常原样抛出。"""
+    for i in range(len(RETRY_BACKOFF_S) + 1):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except TRANSIENT_ERRORS as e:
+            if i == len(RETRY_BACKOFF_S):
+                raise
+            wait = RETRY_BACKOFF_S[i]
+            log.warning("AI 请求暂时失败（第 %d 次，%.1fs 后重试）：%s", i + 1, wait, e)
+            time.sleep(wait)
+
+
 class DeepSeekClient:
     """任意 OpenAI 兼容端点客户端（DeepSeek/智谱/Ollama 通用）。"""
 
@@ -115,7 +143,7 @@ class DeepSeekClient:
             kwargs["extra_body"] = self.extra_body
         last: Exception | None = None
         for attempt in range(2):  # 偶发截断/围栏：同参重试一次再放弃
-            resp = self._client.chat.completions.create(**kwargs)
+            resp = _create_with_retry(self._client, kwargs)
             text = _clean_json_text(resp.choices[0].message.content or "")
             try:
                 obj = json.loads(text)

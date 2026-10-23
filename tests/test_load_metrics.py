@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 from runtrainer.domain import load_metrics as lm
 
 
@@ -90,3 +92,46 @@ def test_auto_done_ignores_irrelevant_run_days():
     """没有计划课的日期跑再多也不影响任何课的判定。"""
     rows = [_w(1, "2026-09-01", 8.0)]
     assert lm.workout_auto_done(rows, {"2026-09-05": 20.0}) == set()
+
+
+def _s(day, minutes, avg_hr=None, km=10.0):
+    return {"date": day, "duration_min": minutes, "avg_hr": avg_hr, "distance_km": km}
+
+
+def test_session_load_scales_with_intensity_squared():
+    """强度加权：同样 60 分钟，85% HRmax 的负荷约为 60% 的 2 倍。"""
+    easy = lm.session_load(_s("2026-09-01", 60, 120), max_hr=200)
+    hard = lm.session_load(_s("2026-09-01", 60, 170), max_hr=200)
+    assert easy == 60 * 0.6 ** 2 * lm.LOAD_SCALE
+    assert abs(hard / easy - (0.85 / 0.6) ** 2) < 1e-9
+    assert lm.session_load(_s("2026-09-01", 0), max_hr=200) == 0.0
+
+
+def test_session_load_without_hr_uses_easy_default():
+    assert lm.session_load(_s("2026-09-01", 50)) == 50 * 0.6 ** 2 * lm.LOAD_SCALE
+
+
+def test_load_acwr_none_without_history():
+    assert lm.load_acwr([], ref_date=date(2026, 9, 1)) is None
+
+
+def test_load_acwr_heavy_week_raises_ratio():
+    """连续四周稳定一小时轻松跑后，本周加倍 → 比值明显升高。"""
+    ref = date(2026, 9, 28)
+    sessions = [_s((ref - timedelta(days=i)).isoformat(), 60, 150) for i in range(1, 28)]
+    base = lm.load_acwr(sessions, ref, max_hr=200)["ratio"]
+    sessions += [_s((ref - timedelta(days=i)).isoformat(), 120, 170) for i in range(0, 7)]
+    hot = lm.load_acwr(sessions, ref, max_hr=200)["ratio"]
+    assert hot > base
+
+
+def test_pmc_builds_ctl_slower_than_atl():
+    """CTL 跟随慢、ATL 跟随快：持续训练后 ATL 追上负荷、CTL 仍在爬坡。"""
+    ref = date(2026, 9, 28)
+    sessions = [_s((ref - timedelta(days=i)).isoformat(), 60, 150) for i in range(0, 60)]
+    series = lm.pmc(sessions, ref, max_hr=200, days=30)
+    assert len(series) == 30 and series[-1]["date"] == ref.isoformat()
+    last = series[-1]
+    assert last["atl"] > last["ctl"] > 0
+    assert last["tsb"] < 0          # 训练积累的疲劳 > 体能
+    assert lm.pmc([], ref) == []

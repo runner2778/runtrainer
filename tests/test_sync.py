@@ -9,6 +9,14 @@ from runtrainer.garmin import sync_service
 from runtrainer.garmin.adapter import AdapterError, RawActivity, RawDailyHealth
 
 
+@pytest.fixture(autouse=True)
+def _reset_auth_backoff():
+    """登录退避是进程级状态：每个用例前后清零，避免跨用例相互冻结。"""
+    sync_service._note_auth_success()
+    yield
+    sync_service._note_auth_success()
+
+
 def _mk_activity(eid: str, days_ago: int, dist_m: float = 5000.0,
                  dur_s: float = 1800.0) -> RawActivity:
     """窗口内测试活动（非 mock 桩数据）。"""
@@ -239,6 +247,45 @@ def test_real_sync_kicks_analysis_in_background(monkeypatch):
     assert "后台进行中" in stats["auto_analysis"]
 
 
+def test_structure_refresh_recomputes_from_stored_samples():
+    """分段规则升级后：用库内采样给老活动重算跑/休息结构（不联网）。"""
+    now = int(datetime.now(timezone.utc).timestamp())
+    aid, _ = activity_repo.upsert_activity({
+        "source": "garmin", "external_id": "struct-refresh", "name": "阈值课",
+        "sport": "running", "start_ts": now - 86400, "duration_s": 1940.0,
+        "distance_m": 8280.0,
+        "structure_json": json.dumps([{"type": "continuous", "distance_m": 8280.0,
+                                       "duration_s": 1940.0}]),
+    })
+    rows, t = [], 0
+    for dur, spd in ((600, 4.6), (70, 1.4), (600, 4.6), (70, 1.4), (600, 4.6)):
+        rows += [(t + i, 170, spd, None, None) for i in range(dur)]
+        t += dur
+    activity_repo.save_samples(aid, rows)
+
+    assert sync_service._refresh_structures(0) >= 1
+    segs = json.loads(activity_repo.get_activity(aid)["structure_json"])
+    assert [s["type"] for s in segs] == ["work", "rest", "work", "rest", "work"]
+
+
+def test_real_sync_records_structure_version(monkeypatch):
+    """同步完成即记下分段版本号：下次同步不再整表重算。"""
+    from runtrainer.domain.workout_analysis import STRUCTURE_VERSION
+    from runtrainer.services import settings_service
+    from runtrainer.utils import dates
+    fake = FakeGarmin()
+    monkeypatch.setattr(settings_service, "is_mock_mode", lambda: False)
+    monkeypatch.setattr(sync_service, "get_adapter", lambda: fake)
+    state = sync_repo.get_sync_state("garmin")
+    meta = json.loads(state["meta_json"]) if state["meta_json"] else {}
+    meta["last_health_date"] = (dates.today() - timedelta(days=1)).isoformat()
+    sync_repo.set_sync_state("garmin", meta=meta)
+
+    sync_service.sync_all()
+    meta = json.loads(sync_repo.get_sync_state("garmin")["meta_json"])
+    assert meta["structure_version"] == STRUCTURE_VERSION
+
+
 def test_sync_auto_analyze_cooldown_skip(monkeypatch):
     """自动分析失败冷却（批21）：连点同步不再反复打 LLM。"""
     import time as _time
@@ -279,3 +326,53 @@ def test_sync_noop_stats_reuse_drops_transient(monkeypatch):
     assert stats.get("plan_vdot") is None
     assert stats.get("auto_analysis") is None
     assert stats.get("activities") == 3  # 真实的旧计数仍保留
+
+
+def test_auth_failure_starts_backoff_and_blocks_retry(monkeypatch):
+    """账号被锁时 5 分钟一轮的自动同步不再反复撞登录（会延长锁定）。"""
+    from runtrainer.services import settings_service
+    calls = {"n": 0}
+
+    class Locked:
+        def login(self, *a, **k):
+            calls["n"] += 1
+            raise AdapterError("Garmin 登录失败：Login failed: ACCOUNT_LOCKED")
+
+    monkeypatch.setattr(settings_service, "is_mock_mode", lambda: False)
+    monkeypatch.setattr(sync_service, "get_adapter", lambda: Locked())
+
+    with pytest.raises(AdapterError, match="ACCOUNT_LOCKED"):
+        sync_service.sync_all()
+    assert calls["n"] == 1
+    assert sync_service._auth_backoff_remaining() > 0
+
+    with pytest.raises(AdapterError, match="暂停自动重试"):
+        sync_service.sync_all()
+    assert calls["n"] == 1  # 退避期内没有再发起登录
+
+
+def test_auth_success_resets_backoff(monkeypatch):
+    from runtrainer.services import settings_service
+    fake = FakeGarmin()
+    monkeypatch.setattr(settings_service, "is_mock_mode", lambda: False)
+    monkeypatch.setattr(sync_service, "get_adapter", lambda: fake)
+    sync_service._note_auth_failure("ACCOUNT_LOCKED")
+    assert sync_service._auth_backoff_remaining() > 0
+    # 退避期内不会自动重试；这里模拟已到期的用户手动重试
+    monkeypatch.setattr(sync_service, "_auth_block_until", 0.0)
+    sync_service.sync_all()
+    assert sync_service._auth_backoff_remaining() <= 0
+
+
+def test_non_auth_error_does_not_backoff(monkeypatch):
+    from runtrainer.services import settings_service
+
+    class NoCreds:
+        def login(self, *a, **k):
+            raise AdapterError("请先在设置页配置 Garmin 账号")
+
+    monkeypatch.setattr(settings_service, "is_mock_mode", lambda: False)
+    monkeypatch.setattr(sync_service, "get_adapter", lambda: NoCreds())
+    with pytest.raises(AdapterError):
+        sync_service.sync_all()
+    assert sync_service._auth_backoff_remaining() <= 0

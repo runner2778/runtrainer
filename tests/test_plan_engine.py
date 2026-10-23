@@ -618,11 +618,11 @@ def test_pro_mode_strength_day_double_with_evening_run():
         assert ws[1].kind == "RECOVERY"
 
 
-# ---------- 恢复/轻松课目标配速带（六区接入） ----------
+# ---------- 恢复/轻松课目标配速带（五区接入） ----------
 
-def test_recovery_workouts_land_in_recovery_band_not_easy():
-    """恢复跑（kind=RECOVERY）目标带应为 50–59%VDOT 恢复带，不再共用 E 带
-    （旧引擎误按 59–74% 落库致配速过快）；轻松跑仍落 E 带，各强度分化明确。"""
+def test_recovery_workouts_share_easy_band():
+    """恢复跑（kind=RECOVERY）与轻松跑同用 E 档整条带（原书不给恢复跑单列一档），
+    只是恢复课更短、更慢端完成；不再出现第二套配速数字。"""
     from runtrainer.domain import vdot as vd
     v = 50.0
     t = vd.pace_table(v)
@@ -631,18 +631,15 @@ def test_recovery_workouts_land_in_recovery_band_not_easy():
     es = [w for w in res.workouts if w.kind == "E"]
     assert recs and es, "双练计划应含恢复跑与轻松跑"
     for w in recs:
-        assert w.pace_zone == "RECOVERY"
-        assert w.pace_slow_s_km == t["RECOVERY"]["slow_s_km"]
-        assert w.pace_fast_s_km == t["RECOVERY"]["fast_s_km"]
-        # 主体段标注恢复带（恢复晚跑不再显示为 E 段）
-        assert any(s["zone"] == "RECOVERY" for s in w.segments), w.title
+        assert w.pace_zone == "E"
+        assert w.pace_slow_s_km == t["E"]["slow_s_km"]
+        assert w.pace_fast_s_km == t["E"]["fast_s_km"]
+        # 主体段标注 E 段（与轻松跑同一带）
+        assert any(s["zone"] == "E" for s in w.segments), w.title
     for w in es:
         assert w.pace_zone == "E"
         assert w.pace_slow_s_km == t["E"]["slow_s_km"]
         assert w.pace_fast_s_km == t["E"]["fast_s_km"]
-    # 分化：恢复带整体慢于 E 带（慢端慢一档；59% 为两带共享边界）
-    assert t["RECOVERY"]["slow_s_km"] > t["E"]["slow_s_km"]
-    assert t["RECOVERY"]["fast_s_km"] <= t["E"]["slow_s_km"] + 1
     # 质量课不受影响：T 仍单锚点
     ts = [w for w in res.workouts if w.kind == "T"]
     assert ts and all(w.pace_zone == "T" and w.pace_slow_s_km == t["T"] for w in ts)

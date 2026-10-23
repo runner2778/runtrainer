@@ -764,3 +764,90 @@ def test_structure_from_samples_far_apart_blocks_not_interval():
     segs = analyze_structure([], None, None, samples=samples)
     assert len(segs) == 1
     assert segs[0]["type"] == "continuous"
+
+
+# ---- 按休息段切课（阈值型间歇：工作段不加速，只看休息低谷） ----
+
+def test_threshold_repeats_split_by_rest_dips():
+    """3×3000m 乳酸阈：工作段就是中位配速（一个「快 12%」的段都没有），
+    靠组间 70s 慢跑切出 3 组跑 + 2 段休息，首尾慢跑是热身/冷身。"""
+    samples = _samples(0.0, [
+        (600, 3.0, 125),                              # 热身（慢于阈值，贴开头）
+        (652, 4.6, 172), (70, 1.4, 150),              # 3000m + 70s 休息
+        (652, 4.6, 175), (70, 1.4, 152),
+        (652, 4.6, 177),
+        (400, 3.0, 118),                              # 冷身
+    ])
+    segs = analyze_structure([], None, None, samples=samples)
+    assert [s["type"] for s in segs] == [
+        "recovery", "work", "rest", "work", "rest", "work", "recovery"]
+    works = [s for s in segs if s["type"] == "work"]
+    assert all(abs(s["distance_m"] - 3000) < 30 for s in works)
+    rests = [s for s in segs if s["type"] == "rest"]
+    assert all(65 <= s["duration_s"] <= 75 for s in rests)
+    w = classify_workout(segs, avg_hr=164, max_hr=200)
+    assert w["kind"] == "interval"
+    assert "3 组跑段" in w["label"]
+
+
+def test_threshold_repeats_with_stationary_rest():
+    """组间按表停表（没有采样行）：空气隙同样算休息段。"""
+    samples = _samples(0.0, [
+        (600, 4.6, 172), (70, None, None),
+        (600, 4.6, 175), (70, None, None),
+        (600, 4.6, 177),
+    ])
+    segs = analyze_structure([], None, None, samples=samples)
+    assert [s["type"] for s in segs] == ["work", "rest", "work", "rest", "work"]
+    assert segs[1]["distance_m"] == 0.0
+    assert 65 <= segs[1]["duration_s"] <= 75
+
+
+def test_steady_run_with_uneven_pauses_stays_continuous():
+    """匀速跑途中两次红灯：跑段长短悬殊（过不了规律校验）→ 仍是连续跑。"""
+    samples = _samples(0.0, [
+        (600, 3.0, 145), (40, 0.0, 120),
+        (1160, 3.0, 148), (40, 0.0, 121),
+        (1160, 3.0, 150),
+    ])
+    segs = analyze_structure([], None, None, samples=samples)
+    assert len(segs) == 1
+    assert segs[0]["type"] == "continuous"
+
+
+def test_single_rest_needs_garmin_lap_hint():
+    """只有 1 段休息时无法自证规律：无佐证按连续跑，佳明圈类型有休息圈才切。"""
+    samples = _samples(0.0, [(900, 4.6, 170), (70, 1.4, 150), (900, 4.6, 175)])
+    assert analyze_structure([], None, None, samples=samples)[0]["type"] == "continuous"
+    laps = [_lap(4500, 1870, 415, 165)]
+    laps[0]["split_type"] = "INTERVAL_REST"
+    segs = analyze_structure(laps, None, None, samples=samples)
+    assert [s["type"] for s in segs] == ["work", "rest", "work"]
+
+
+def test_gps_speed_spikes_do_not_make_an_interval():
+    """几处速度毛刺凑不出间歇课：快段合计距离占全程太短 → 连续跑。"""
+    samples = _samples(0.0, [
+        (120, 3.0, 145), (3, 6.2, 150), (600, 3.0, 147), (3, 6.2, 152),
+        (600, 3.0, 149), (3, 6.2, 154), (600, 3.0, 150),
+    ])
+    segs = analyze_structure([], None, None, samples=samples)
+    assert len(segs) == 1
+    assert segs[0]["type"] == "continuous"
+
+
+def test_lap_intensity_maps_to_split_type():
+    """FIT/TCX 圈强度统一成佳明 splitSummaries 的 split_type 词表。"""
+    from runtrainer.garmin.fit_importer import _split_type
+    from runtrainer.garmin.xml_importer import _tcx_split
+
+    class _V:  # fitparse 的 intensity 是枚举，带 .value
+        def __init__(self, v):
+            self.value = v
+
+    assert _split_type(_V("rest")) == "INTERVAL_REST"
+    assert _split_type("warmup") == "INTERVAL_WARMUP"
+    assert _split_type(None) is None
+    assert _tcx_split("Resting") == "INTERVAL_REST"
+    assert _tcx_split("CoolDown") == "INTERVAL_COOLDOWN"
+    assert _tcx_split("") is None

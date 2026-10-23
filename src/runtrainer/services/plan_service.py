@@ -338,6 +338,11 @@ def quick_assessment_cached(today: date | None = None) -> dict | None:
         return None
     if stored.get("iv_ver") != QUICK_IV_VER or stored.get("acts_n") != activity_repo.count_activities():
         return quick_assessment(today)   # 区间口径升级 / 新数据（含比赛）→ 重新评估
+    if stored.get("vdot"):
+        # 六区配速带是 vdot 的纯函数，缓存里那份只反映写入时的口径——区间带
+        # 校准后旧缓存会一直显示老带（仪表盘/演示页都读这里）。读时按当前
+        # vdot 重算，省得每次改口径都要等用户再点一次「一键评估」。
+        stored["zones"] = vd.intensity_zones(float(stored["vdot"]))
     return stored
 
 
@@ -524,10 +529,7 @@ def _persist_plan(spec: PlanSpec, res, source: str, goal: dict | None) -> tuple[
         })
     else:
         goal_repo.update_goal(goal["id"], {"vdot": res.vdot, "vdot_source": source})
-    for old in plan_repo.list_plans(limit=100):
-        if old["status"] == "active":
-            plan_repo.set_plan_status(old["id"], "superseded")
-    plan = plan_repo.create_plan({
+    plan = plan_repo.replace_active_plan({
         "goal_id": goal["id"], "start_date": res.start_date.isoformat(),
         "race_date": res.race_date.isoformat(), "total_weeks": res.total_weeks,
         "phase_weeks": res.phase_weeks, "vdot": res.vdot,
@@ -554,18 +556,19 @@ def create_goal_and_plan(params: dict) -> dict:
 def ensure_recovery_pace(plan: dict | None) -> int:
     """计划恢复课配速带自愈（读取侧幂等调用）。
 
-    旧引擎把恢复跑/放松晚跑（kind=RECOVERY）按 E 带 59–74%VDOT 落库，
-    配速明显偏快；六区体系下恢复课应在 50–59% 恢复带。按计划 VDOT 把这类
-    课的 pace_zone/配速区间原地修正（不重建课表、不丢 AI 调整），已对齐
-    时是空操作。日历/仪表盘每次加载即触发 → 既有计划无需等同步重建即时更新。
+    恢复课（kind=RECOVERY）跑的就是 E 配速——原书不单列恢复跑一档。旧口径把它
+    单列成「恢复带」（先是 E 带的慢半段，更早是 59–74%），同一种课在不同期次落过
+    不同配速。按计划 VDOT 把这类课的 pace_zone 归到 E、配速区间对齐 E 带（不重建
+    课表、不丢 AI 调整），已对齐时是空操作。日历/仪表盘每次加载即触发 → 既有计划
+    无需等同步重建即时更新。
     """
     if not plan or not plan.get("vdot"):
         return 0
     try:
-        rec = vd.pace_table(float(plan["vdot"]))["RECOVERY"]
+        e = vd.pace_table(float(plan["vdot"]))["E"]
     except (TypeError, ValueError):
         return 0
-    return plan_repo.repair_recovery_paces(plan["id"], rec["slow_s_km"], rec["fast_s_km"])
+    return plan_repo.repair_recovery_paces(plan["id"], e["slow_s_km"], e["fast_s_km"])
 
 
 def refresh_active_plan() -> dict | None:
