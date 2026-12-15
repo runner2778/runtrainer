@@ -75,7 +75,14 @@ const HTML = `
     <div class="card">
       <div class="flex between">
         <h2>今日 AI 教练建议 <span class="muted" x-text="fmtDate(today)"></span></h2>
-        <button class="btn ghost" @click="refresh()">↻ 刷新</button>
+        <div class="flex gap8">
+          <button class="btn ghost" x-show="advice && advice.model === '自适应规则'"
+                  @click="askAiReassess()" :disabled="working"
+                  title="本地规则引擎自动生成的建议；点此调用一次大模型重新评估">
+            <span x-text="working ? 'AI 思考中…' : '🤖 让 AI 教练再评估'"></span>
+          </button>
+          <button class="btn ghost" @click="refresh()">↻ 刷新</button>
+        </div>
       </div>
 
       <template x-if="!advice">
@@ -96,8 +103,14 @@ const HTML = `
         <div class="mt8">
           <div class="flex between">
             <p class="advice-summary"><b x-text="advice.summary"></b></p>
-            <span class="badge" :class="'st-' + (READINESS[advice.readiness] || {}).cls"
-                  x-text="(READINESS[advice.readiness] || {}).label || advice.readiness"></span>
+            <div class="flex gap8">
+              <span class="badge soft" x-show="advice.model === '自适应规则'"
+                    title="同步后由本地规则引擎根据最近健康、负荷与实际训练识别自动生成，未调用大模型；批准后才写入课表">
+                🧭 本地自适应规则 · 待你批准
+              </span>
+              <span class="badge" :class="'st-' + (READINESS[advice.readiness] || {}).cls"
+                    x-text="(READINESS[advice.readiness] || {}).label || advice.readiness"></span>
+            </div>
           </div>
           <ul class="signals mt8">
             <template x-for="s in advice.key_signals" :key="s"><li x-text="s"></li></template>
@@ -474,6 +487,16 @@ export function initCoach() {
       this.note = window.prompt('今天想加练？可以写一句原因（如：周末想多跑点）：', '');
       if (this.note === null) return;
       this.generate(true);
+    },
+    async askAiReassess() {
+      if (this.working) return;
+      this.working = true;
+      const { ok, error } = await tryCall('request_coach_advice', false, 'AI复评');
+      this.working = false;
+      if (!ok) { this.error = error; this.$dispatch('toast', { text: 'AI 建议失败: ' + error }); return; }
+      await this.refresh();
+      this.$dispatch('toast', { text: 'AI 教练已重新评估今日建议' });
+      window.dispatchEvent(new Event('data-changed'));
     },
     async decide(approve) {
       this.working = true;

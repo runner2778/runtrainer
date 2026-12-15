@@ -501,14 +501,32 @@ def _context_blocks(ctx: dict) -> list[str]:
     return lines
 
 
-def _plan_actual_lines(ctx: dict) -> list[str]:
-    """过去 7 天「计划 vs 实际」逐行对照：完成度问题的直接证据。
+def _act_brief(a: dict) -> list[str]:
+    dist = (a.get("distance_m") or 0) / 1000
+    ac = []
+    if dist:
+        ac.append(f"{dist:.1f}km")
+    if a.get("duration_s"):
+        ac.append(f"{int(a['duration_s'] / 60)}分钟")
+    if a.get("avg_pace_s_km"):
+        ac.append(f"配速{dates.fmt_pace(a['avg_pace_s_km'])}/km")
+    if a.get("avg_hr"):
+        ac.append(f"心率{a['avg_hr']:g}")
+    if a.get("avg_cadence"):
+        ac.append(f"步频{round(a['avg_cadence']):g}")
+    return ac
 
-    计划课按日期与当天实际训练配对（尽力配对，不依赖用户手动标记完成）。
-    训练者问「计划 22km 我只跑了 12km，要紧吗」这类问题时，计划侧与实际
-    侧的精确数字在同一行里，AI 直接照数字分析，不必自行猜测配对。
+
+def _plan_actual_lines(ctx: dict) -> list[str]:
+    """过去 7 天「计划 vs 实际」逐行对照（智能识别口径）。
+
+    实际训练先被独立识别成真实类型（间歇/阈值/轻松/长距离…），只有类型相容
+    且距离达标才与当天计划课配对；类型不符时如实标「本课不算完成」并列出当天
+    其他实际训练——不再把「计划阈值课、实际轻松跑」硬配成完成。当天没有对应
+    计划课的跑步列入「计划外实际训练」。
     """
     out: list[str] = []
+    shown_extra_ids: set = set()
     for item in ctx.get("plan_actual") or []:
         w = item["w"]
         head = f"- {w['date']} 计划 {w.get('kind') or ''} {w.get('title') or ''}"
@@ -520,26 +538,54 @@ def _plan_actual_lines(ctx: dict) -> list[str]:
         if w.get("pace_zone"):
             pl.append(f"配速区{w['pace_zone']}")
         acts = item.get("acts") or []
+        matched = item.get("matched")
+        if matched and acts:
+            rec = item.get("recognized") or {}
+            for a in acts:
+                ac = _act_brief(a)
+                dist = (a.get("distance_m") or 0) / 1000
+                pct = (round(dist / float(w["distance_km"]) * 100)
+                       if dist and w.get("distance_km") else None)
+                out.append(
+                    f"{head}（{' '.join(pl)}）→ 实际（智能识别：{rec.get('label') or '未识别'}，"
+                    f"与计划类型相符）{' '.join(ac)}"
+                    + (f"（完成量 {pct}%）" if pct is not None else ""))
+            continue
+        extras = item.get("extras")
+        if matched is False:
+            if extras:
+                out.append(f"{head}（{' '.join(pl)}）→ 没有与计划类型相符的训练，本课不算完成；当天其他实际训练：")
+                for e in extras:
+                    a = e["activity"]
+                    rec = e.get("recognized") or {}
+                    shown_extra_ids.add(id(a))
+                    out.append(f"  → 实际 {' '.join(_act_brief(a))}"
+                               f"（智能识别：{rec.get('label') or '未识别'}，与计划类型不符）")
+            else:
+                out.append(f"{head}（{' '.join(pl)}）→ 无训练记录（未跑）")
+            continue
+        # 兼容旧调用方（无 matched 字段）：acts 即当日实际
         if not acts:
             out.append(f"{head}（{' '.join(pl)}）→ 无训练记录（未跑）")
             continue
         for a in acts:
+            ac = _act_brief(a)
             dist = (a.get("distance_m") or 0) / 1000
-            ac = []
-            if dist:
-                ac.append(f"{dist:.1f}km")
-            if a.get("duration_s"):
-                ac.append(f"{int(a['duration_s'] / 60)}分钟")
-            if a.get("avg_pace_s_km"):
-                ac.append(f"配速{dates.fmt_pace(a['avg_pace_s_km'])}/km")
-            if a.get("avg_hr"):
-                ac.append(f"心率{a['avg_hr']:g}")
-            if a.get("avg_cadence"):
-                ac.append(f"步频{round(a['avg_cadence']):g}")
             pct = (round(dist / float(w["distance_km"]) * 100)
                    if dist and w.get("distance_km") else None)
             out.append(f"{head}（{' '.join(pl)}）→ 实际 {' '.join(ac)}"
                        + (f"（完成量 {pct}%）" if pct is not None else ""))
+    remaining = [e for e in (ctx.get("plan_actual_extra") or [])
+                 if id(e.get("activity")) not in shown_extra_ids]
+    if remaining:
+        out.append("其他计划外实际训练（按内容智能识别，未匹配任何计划课，不计入课表完成）：")
+        for e in remaining[:8]:
+            a = e["activity"]
+            rec = e.get("recognized") or {}
+            dt = dates.ts_to_datetime(a["start_ts"])
+            dist = (a.get("distance_m") or 0) / 1000
+            out.append(f"- {dt:%m-%d} {dist:.1f}km 「{a.get('name') or '训练'}」"
+                       f"（智能识别：{rec.get('label') or '未识别'}）")
     return out
 
 
@@ -648,6 +694,26 @@ def build_chat(ctx: dict, history: list[dict], web: list[dict] | None = None) ->
         lines.append(f"训练保持度：近一年 {cons['run_weeks']} / {cons['total_weeks']} 周有跑步"
                      f"（{cons['run_week_pct']}%）；近 4 周周均 {cons['recent_4w_avg_km']}km，"
                      f"约为全年周均的 {cons['recent_vs_year_pct']}%")
+
+    lr = ctx.get("live_refresh") or None
+    if lr:
+        if lr.get("ok"):
+            label = lr.get("source_label") or "当前数据源"
+            if lr.get("recently_refreshed"):
+                lines.append(f"【实时数据源读取】刚刚已通过数据源接口（{label}）刷新过最近 48 小时的最新数据，"
+                             "以下上下文即为最新结果。")
+            else:
+                bits = [f"活动接口返回 {lr.get('activities', 0)} 条（新增 {lr.get('activities_new', 0)} 条）",
+                        f"健康数据 {lr.get('health_days', 0)} 天"]
+                if lr.get("health_error"):
+                    bits.append("健康接口本轮失败（不影响活动数据）")
+                lines.append(f"【实时数据源读取】已通过当前数据源接口（{label}）读取最近 48 小时最新数据："
+                             + "，".join(bits) + "。本次上下文与下方按需检索块已包含这些最新数据；"
+                             "回答相关问题时可以说明「刚从手表接口读取了最新数据」。")
+        else:
+            lines.append(f"【实时数据源读取】尝试通过数据源接口（{lr.get('source_label') or '当前数据源'}）"
+                         f"读取最新数据失败：{lr.get('error') or '未知错误'}。"
+                         "请如实告诉训练者本次没能从接口读到最新数据，以下回答基于本地库现有数据。")
 
     dq = ctx.get("data_query") or None
     if dq:

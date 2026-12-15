@@ -18,7 +18,7 @@ from ..ai.deepseek_client import (PROVIDERS, DeepSeekClient, MockClient,
 from ..ai import guardrails, prompt_builder
 from ..db.repos import (adjustment_repo, activity_repo, chat_repo, goal_repo, health_repo,
                         kv_repo, plan_repo, profile_repo)
-from ..domain import (athlete_model, load_metrics, stimulus, today_decision,
+from ..domain import (athlete_model, load_metrics, session_match, stimulus, today_decision,
                       vdot as vd, workout_analysis)
 from ..domain.plan_engine import PHASE_ORDER
 from ..utils import dates, jsonutil
@@ -313,27 +313,33 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
         (today - timedelta(days=30)).isoformat(),
         (today + timedelta(days=1)).isoformat(), limit=15) if a.get("distance_m")]
 
-    # 过去 7 天「计划 vs 实际」：按日期把计划课与当天实际训练配对（不依赖
-    # 用户手动标记完成）——AI 回答「计划 22km 我只跑了 12km 要紧吗」这类
-    # 完成度/质疑问题时，计划侧与实际侧的精确数字必须同时在场
+    # 过去 7 天「计划 vs 实际」：先智能识别每次实际跑步的真实类型，再按
+    # 「类型相容 + 距离」与当天计划课配对（不依赖用户手动标记完成，也不按
+    # 槽位硬配）——类型不符就不算完成，当天其余跑步如实标为计划外训练。
     hist7 = plan_repo.get_workouts(
         plan["id"], (today - timedelta(days=7)).isoformat(), today.isoformat()) if plan else []
-    pa_acts = activity_repo.list_activities(
+    pa_acts = [a for a in activity_repo.list_activities(
         (today - timedelta(days=7)).isoformat(),
         (today + timedelta(days=1)).isoformat(), limit=200)
-    acts_by_day: dict[str, list[dict]] = {}
-    for a in pa_acts:
-        if a.get("distance_m"):
-            acts_by_day.setdefault(dates.ts_to_date(a["start_ts"]).isoformat(), []).append(a)
+        if a.get("distance_m") and load_metrics.is_running(a.get("sport"))]
+    matching7 = session_match.match_period(hist7, pa_acts, profile)
+    extra_by_day: dict[str, list[dict]] = {}
+    for e in matching7["extra"]:
+        day = session_match._activity_day(e["activity"])
+        if day:
+            extra_by_day.setdefault(day, []).append(e)
     plan_actual: list[dict] = []
     for w in sorted(hist7, key=lambda x: x["date"]):
         if not w.get("distance_km"):
             continue
-        acts = acts_by_day.get(w["date"]) or []
-        slot = int(w.get("slot") or 1)
-        actual = (acts[slot - 1] if len(acts) >= slot
-                  else (acts[0] if acts and slot == 1 else None))
-        plan_actual.append({"w": w, "acts": [actual] if actual else []})
+        m = matching7["matches"].get(w["id"])
+        if m:
+            plan_actual.append({"w": w, "acts": [m["activity"]], "matched": True,
+                                "recognized": m["recognized"], "score": m["score"]})
+        else:
+            extras = extra_by_day.get(w["date"]) or []
+            plan_actual.append({"w": w, "acts": [e["activity"] for e in extras],
+                                "extras": extras, "matched": False, "recognized": None})
 
     # 配速-心率对照（AI 判断进步/退步的依据）：近 180 天同配速档心率趋势 + 近 8 周平均
     phr_start = today - timedelta(days=180)
@@ -426,6 +432,10 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
     # 有歧义，按日合计才是诚实口径；今天还没执行完不算漏训；
     # 当天全部课都是用户主动休息 = skipped，不算漏训）
     day_plan: dict[str, dict] = {}
+    actual_day_km: dict[str, float] = {}
+    for a in pa_acts:
+        day = dates.ts_to_date(a["start_ts"]).isoformat()
+        actual_day_km[day] = actual_day_km.get(day, 0.0) + (a.get("distance_m") or 0) / 1000.0
     for pa in plan_actual:
         w = pa["w"]
         if w["date"] >= today.isoformat():
@@ -436,7 +446,7 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
         d["kinds"].append(w.get("kind"))
         if w.get("status") != "skipped":
             d["all_skipped"] = False
-        d["actual"] += sum((a.get("distance_m") or 0) / 1000 for a in pa["acts"])
+        d["actual"] = actual_day_km.get(w["date"], 0.0)
     miss_events = []
     for d, v in sorted(day_plan.items()):
         if v["planned"] <= 0:
@@ -479,6 +489,7 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
         "recent": recent,
         "recent_acts": recent_acts,
         "plan_actual": plan_actual,
+        "plan_actual_extra": matching7["extra"],
         "health": health,
         "refs": refs,
         "pace_hr_trend": pace_hr_trend,
@@ -1404,6 +1415,47 @@ def _on_demand_data(today: date, message: str) -> dict | None:
     }
 
 
+_LIVE_REFRESH_WORDS = (
+    "最新", "刚跑", "刚刚", "实时", "同步", "读取", "拉取", "接口", "端口",
+    "数据源", "手表", "佳明", "garmin", "高驰", "coros", "今天状态", "今天的状态",
+)
+LIVE_REFRESH_COOLDOWN_S = 60
+LIVE_REFRESH_TS_KEY = "coach:last_live_refresh_ts"
+
+
+def _wants_live_refresh(message: str) -> bool:
+    low = (message or "").lower()
+    return any(w in low for w in _LIVE_REFRESH_WORDS)
+
+
+def _maybe_live_refresh(message: str) -> dict | None:
+    """AI 教练借助数据源端口读最新数据：问题涉及最新/手表/数据源时，经当前
+    适配器（佳明官方 Personal API / 佳明账号 / 高驰 MCP）轻量拉取最近 48 小时
+    活动与 2 天健康；60 秒冷却避免连续对话反复打接口。失败不阻断聊天。"""
+    from . import settings_service
+    if settings_service.is_mock_mode() or not _wants_live_refresh(message):
+        return None
+    label = settings_service.DATA_SOURCE_LABELS.get(
+        settings_service.get_data_source(), settings_service.get_data_source())
+    now = time.time()
+    try:
+        last = float(kv_repo.get_app_state(LIVE_REFRESH_TS_KEY) or 0)
+    except (TypeError, ValueError):
+        last = 0.0
+    if now - last < LIVE_REFRESH_COOLDOWN_S:
+        return {"ok": True, "source_label": label, "activities": 0, "activities_new": 0,
+                "health_days": 0, "recently_refreshed": True}
+    try:
+        from ..garmin import sync_service
+        stats = sync_service.refresh_recent(hours=48)
+        kv_repo.set_app_state(LIVE_REFRESH_TS_KEY, str(now))
+        return {"ok": True, **(stats or {}),
+                "source_label": (stats or {}).get("source_label") or label}
+    except Exception as e:  # 接口失败退化为本地库数据继续回答
+        log.warning("教练实时读取数据源失败（降级为本地库数据）: %s", e)
+        return {"ok": False, "source_label": label, "error": str(e)}
+
+
 def chat(message: str) -> dict:
     """教练聊天：主观意愿/健康数据 → 回复 + 可批准的调整 + 档案更新。"""
     from . import settings_service
@@ -1412,9 +1464,12 @@ def chat(message: str) -> dict:
     if not message:
         raise RuntimeError("消息不能为空")
     today = dates.today()
+    # 先按需经数据源接口刷新最新数据，再采集上下文（新活动/健康才能进 prompt）
+    live_refresh = _maybe_live_refresh(message)
     ctx = _gather(today, False, message)
     if ctx is None:
         raise RuntimeError("尚未创建训练计划，请先到“训练目标”页生成课表")
+    ctx["live_refresh"] = live_refresh
     ctx["ability"] = (plan_service.wizard_context() or {}).get("ability") or {}
     # 训练者这条消息像改课请求 → 提示词附上远期课表（+7 天至比赛），
     # AI 才能针对未来任意周给出带正确 id/日期的调整建议

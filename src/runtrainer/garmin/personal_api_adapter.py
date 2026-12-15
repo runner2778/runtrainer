@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from datetime import date, datetime, timedelta, timezone
 
@@ -93,6 +94,14 @@ def _day_key(value) -> str | None:
     if len(text) >= 10 and text[4] == "-" and text[7] == "-":
         return text[:10]
     return None
+
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _looks_like_uuid(value) -> bool:
+    """佳明 Personal API 的某些字段返回内部 GUID（如 settings.displayName），不是人名。"""
+    return isinstance(value, str) and bool(_UUID_RE.match(value.strip()))
 
 
 def _rows_of(payload, *container_keys) -> list:
@@ -234,13 +243,19 @@ class GarminPersonalApiAdapter(GarminAdapter):
 
     # ---- 档案 ----
     def fetch_profile(self) -> dict:
+        """个人偏好设置里没有真实档案；昵称从最近一条活动的 ownerFullName 取。
+
+        实测（2026-12 中国区）``/userprofile-service/userprofile/settings`` 只返回
+        单位/语言/每周首日等偏好，``displayName`` 是内部账号 GUID（如
+        6d441215-...），不是人名——此前误把它当昵称写进档案。真实姓名在活动
+        列表项的 ``ownerFullName`` 字段里；``ownerDisplayName`` 同样是 GUID。
+        拿不到就返回 None（同步层会保留档案里已有的值，不覆盖）。
+        """
         try:
             p = self._get("/userprofile-service/userprofile/settings")
         except AdapterError as e:
             raise AdapterError(f"获取 Garmin 档案失败：{e}") from e
-        if not isinstance(p, dict):
-            return {"nickname": None, "sex": None, "birth_year": None, "height_cm": None,
-                    "weight_kg": None, "vo2max": None, "max_hr": None, "rest_hr": None}
+        p = p if isinstance(p, dict) else {}
         containers = [p]
         for k in ("userData", "profile", "userProfile", "userInfo", "settings"):
             v = p.get(k)
@@ -265,8 +280,13 @@ class GarminPersonalApiAdapter(GarminAdapter):
         if weight is not None and weight > 300:  # 佳明接口以克为单位（61000）
             weight = weight / 1000.0
         height = _num(pick("height", "heightCm", "height_cm"))
+        nickname = pick("fullName", "nickname", "userName", "displayName", "name")
+        if _looks_like_uuid(nickname):
+            nickname = None
+        if not nickname:
+            nickname = self._fetch_owner_full_name()
         return {
-            "nickname": pick("displayName", "userName", "fullName", "nickname", "name"),
+            "nickname": nickname,
             "sex": "male" if gender in ("MALE", "M") else ("female" if gender in ("FEMALE", "F") else None),
             "birth_year": year,
             "height_cm": height if height and height <= 260 else None,
@@ -275,6 +295,19 @@ class GarminPersonalApiAdapter(GarminAdapter):
             "max_hr": None,
             "rest_hr": None,
         }
+
+    def _fetch_owner_full_name(self) -> str | None:
+        """最近一条活动的 ownerFullName（真实显示名，区别于 GUID 型 ownerDisplayName）。"""
+        try:
+            items = self._get("/activitylist-service/activities/search/activities",
+                              params={"start": 0, "limit": 1})
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                name = items[0].get("ownerFullName")
+                if isinstance(name, str) and name.strip() and not _looks_like_uuid(name):
+                    return name.strip()
+        except AdapterError as e:
+            log.debug("取 ownerFullName 失败（非致命）: %s", e)
+        return None
 
     # ---- 活动 ----
     def fetch_activities(self, since: datetime, limit: int = 100) -> list[RawActivity]:

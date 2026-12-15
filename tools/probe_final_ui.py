@@ -105,6 +105,15 @@ def run_probe():
         js("(() => { const b = [...document.querySelectorAll('#page-settings button')]"
            ".find(x => x.textContent.includes('放弃更改')); b && b.click(); })()")
         settle(0.5)
+        # 教练页：本地自适应建议徽标 / AI 复评按钮 / 聊天区渲染
+        js("location.hash = '#/coach'")
+        settle(3.0)
+        out["coach_page"] = json.loads(js(
+            "JSON.stringify({textLen: (document.querySelector('#page-coach').textContent||'').length,"
+            " hasAdviceTitle: (document.querySelector('#page-coach').textContent||'').includes('今日 AI 教练建议'),"
+            " hasAdaptBadge: (document.querySelector('#page-coach').textContent||'').includes('本地自适应规则'),"
+            " hasReassessBtn: (document.querySelector('#page-coach').textContent||'').includes('让 AI 教练再评估'),"
+            " hasChat: (document.querySelector('#page-coach').textContent||'').includes('教练聊天')})"))
         out["ok"] = True
     except Exception as e:  # noqa: BLE001
         out["error"] = repr(e)

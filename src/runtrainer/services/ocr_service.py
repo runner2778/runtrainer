@@ -466,7 +466,14 @@ def _script_path() -> Path:
 
 
 def recognize_text(image_path: str | Path) -> str:
-    """调用 Windows OCR 返回识别文本。失败抛 RuntimeError（调用方转成人话）。"""
+    """调用 Windows OCR 返回识别文本。失败抛 RuntimeError（调用方转成人话）。
+
+    截图识别依赖 Windows 自带的 Windows.Media.Ocr（PowerShell WinRT 投影）：
+    macOS / Linux 上不可用，明确报错，其余核心功能（数据同步/评估/课表/教练）不受影响。
+    """
+    import sys as _sys
+    if _sys.platform != "win32":
+        raise RuntimeError("截图识别目前仅支持 Windows（系统自带 OCR）；当前系统请改用手动填写或导入 FIT / CSV 文件")
     path = Path(image_path)
     if not path.exists():
         raise RuntimeError(f"图片不存在：{path}")

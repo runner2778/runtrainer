@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -54,6 +55,8 @@ def _apply_window_icon(title: str) -> None:
     野指针（与剪贴板 GlobalLock 同一教训）；SendMessageW 的 wParam/lParam
     同理要按 ssize_t 声明 argtypes，否则 HICON 传参被截断。
     """
+    if sys.platform != "win32":
+        return  # macOS/Linux 没有 Win32 窗口图标 API（由 pywebview 自行处理）
     try:
         import ctypes
         icon = config.icon_path()
@@ -90,6 +93,8 @@ def _restore_foreground(window) -> None:
         window.restore()
     except Exception:  # noqa: BLE001
         log.exception("窗口恢复前台失败")
+    if sys.platform != "win32":
+        return
     try:
         import ctypes
         user32 = ctypes.windll.user32
@@ -106,6 +111,9 @@ def _restore_foreground(window) -> None:
 
 def _fallback_error(msg: str) -> None:
     """WebView 启动失败时弹原生提示（无 GUI 依赖的兜底路径）。"""
+    if sys.platform != "win32":
+        log.error("SuperTrainer 启动失败：%s", msg)
+        return
     try:
         import ctypes
         ctypes.windll.user32.MessageBoxW(
@@ -123,6 +131,8 @@ def _acquire_single_instance() -> bool:
     （曾出现 10 个实例同时运行，各自启动自动同步，列表 upsert 把详情
     回填的数据清空。）
     """
+    if sys.platform != "win32":
+        return True  # 非 Windows 暂不做单实例锁（文件锁方案留待后续）
     import ctypes
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.CreateMutexW(None, False, "Global\\SuperTrainerSingleInstance")

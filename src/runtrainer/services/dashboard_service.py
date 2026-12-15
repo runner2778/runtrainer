@@ -269,6 +269,12 @@ def get_dashboard() -> dict:
     ]
     run_sessions = [s for s in sessions if load_metrics.is_running(s.get("sport"))]
     runs_day = load_metrics.run_days_from_sessions(run_sessions)
+    # 智能识别匹配用：按日保留完整活动行（含 structure_json / 心率）
+    acts_by_day: dict[str, list] = {}
+    for a in acts:
+        if a.get("distance_m") and load_metrics.is_running(a.get("sport")):
+            day = dates.ts_to_date(a["start_ts"]).isoformat()
+            acts_by_day.setdefault(day, []).append(a)
     if plan:
         plan_id = plan["id"]
         # 本周负荷：计划课（周窗 ∩ 课表生命周期 [start_date, race_date]）
@@ -283,7 +289,8 @@ def get_dashboard() -> dict:
                       if ws <= date.fromisoformat(s["date"]) <= ws + timedelta(days=6))
         done_n = sum(1 for s in run_sessions
                      if ws <= date.fromisoformat(s["date"]) <= ws + timedelta(days=6))
-        auto_wk = load_metrics.workout_auto_done(week_wk, runs_day)
+        auto_wk = load_metrics.workout_auto_done(
+            week_wk, runs_day, activities_by_day=acts_by_day, profile=profile)
         done_plan = sum(1 for w in week_wk
                         if w["status"] == "completed" or w["id"] in auto_wk)
         cov_wk = load_metrics.plan_coverage(week_wk, runs_day)

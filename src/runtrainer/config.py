@@ -11,8 +11,20 @@ APP_NAME = "RunTrainer"  # 数据目录/凭据服务名保持不变（改名会�
 APP_TITLE = "SuperTrainer"
 ENGINE_VERSION = "1.4.0"  # 批20：10 位大师理论结晶落地——LT1 术语操作义统一为巡航阈、FM final LR-M M 段前/中/后位置轮换（Canova 调制）、双阈值/恢复等引注纠偏（数值锚与 1.3.0 相同）
 
-DATA_DIR = Path(os.environ.get("RUNTRAINER_DATA_DIR")
-                or os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / APP_NAME
+def _default_data_dir() -> Path:
+    """跨平台数据目录：Windows %APPDATA%\\RunTrainer；macOS ~/Library/Application Support/RunTrainer；
+    Linux ~/.local/share/RunTrainer。环境变量 RUNTRAINER_DATA_DIR 仅作覆盖（其下再挂 RunTrainer）。"""
+    override = os.environ.get("RUNTRAINER_DATA_DIR")
+    if override:
+        return Path(override) / APP_NAME
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / APP_NAME
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / APP_NAME
+    return Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / APP_NAME
+
+
+DATA_DIR = _default_data_dir()
 DB_PATH = DATA_DIR / "runtrainer.db"
 RAW_DIR = DATA_DIR / "raw"  # 导入的 FIT/CSV 原文件归档
 LOG_DIR = DATA_DIR / "logs"

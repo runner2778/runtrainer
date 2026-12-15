@@ -295,6 +295,34 @@ def test_fetch_profile_handles_userdata_and_flat_shapes(tmp_path):
     assert p2["sex"] == "female" and p2["birth_year"] == 1998 and p2["weight_kg"] == 52
 
 
+def test_fetch_profile_ignores_uuid_display_name_and_uses_owner_full_name(tmp_path):
+    """实测 Personal API settings.displayName 是 GUID；昵称应从最近活动的 ownerFullName 取。"""
+    uid = "6d441215-ab5c-4225-b1a0-d716580977bf"
+
+    def get_fn(url, params, headers):
+        if "/userprofile-service/userprofile/settings" in url:
+            return Resp(200, json_data={"displayName": uid, "preferredLocale": "zh_CN"})
+        if "/activitylist-service/activities/search/activities" in url:
+            return Resp(200, json_data=[{"activityName": "操场跑步",
+                                         "ownerDisplayName": uid,
+                                         "ownerFullName": "龙宣亦"}])
+        raise AssertionError(url)
+
+    sess = _ok_token(FakeSession(get_fn=get_fn))
+    a = GarminPersonalApiAdapter("K", tokenstore=str(tmp_path / "t.json"), session=sess)
+    assert a.fetch_profile()["nickname"] == "龙宣亦"
+
+    # 拿不到活动时宁可 None，也不能把 GUID 当昵称
+    def get_no_acts(url, params, headers):
+        if "/activitylist-service/" in url:
+            return Resp(200, json_data=[])
+        return Resp(200, json_data={"displayName": uid})
+
+    sess2 = _ok_token(FakeSession(get_fn=get_no_acts))
+    a2 = GarminPersonalApiAdapter("K", tokenstore=str(tmp_path / "t2.json"), session=sess2)
+    assert a2.fetch_profile()["nickname"] is None
+
+
 def test_day_key_formats():
     assert _day_key("2026-12-01") == "2026-12-01"
     assert _day_key("2026-12-01 23:00:00") == "2026-12-01"

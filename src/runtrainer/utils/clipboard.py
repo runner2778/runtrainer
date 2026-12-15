@@ -12,6 +12,7 @@ import ctypes
 import html
 import logging
 import re
+import sys
 import time
 
 log = logging.getLogger(__name__)
@@ -20,22 +21,25 @@ CF_TEXT = 1
 CF_UNICODETEXT = 13
 CF_HTML = None  # 惰性注册
 
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
-_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-# HANDLE 返回值必须声明 c_void_p：64 位下默认 c_int 会把高 32 位截断成野指针
-_user32.OpenClipboard.restype = ctypes.c_bool
-_user32.CloseClipboard.restype = ctypes.c_bool
-_user32.GetClipboardData.restype = ctypes.c_void_p
-_user32.GetClipboardData.argtypes = [ctypes.c_uint]
-_user32.EmptyClipboard.restype = ctypes.c_bool
-_user32.RegisterClipboardFormatW.restype = ctypes.c_uint
-_user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
-_kernel32.GlobalLock.restype = ctypes.c_void_p
-_kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
-_kernel32.GlobalSize.restype = ctypes.c_size_t
-_kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
-_kernel32.GlobalUnlock.restype = ctypes.c_bool
-_kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+# 非 Windows（macOS/Linux）没有 Win32 剪贴板 API：保持模块可导入，read_text 返回 None
+_user32 = _kernel32 = None
+if sys.platform == "win32":
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # HANDLE 返回值必须声明 c_void_p：64 位下默认 c_int 会把高 32 位截断成野指针
+    _user32.OpenClipboard.restype = ctypes.c_bool
+    _user32.CloseClipboard.restype = ctypes.c_bool
+    _user32.GetClipboardData.restype = ctypes.c_void_p
+    _user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    _user32.EmptyClipboard.restype = ctypes.c_bool
+    _user32.RegisterClipboardFormatW.restype = ctypes.c_uint
+    _user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
+    _kernel32.GlobalLock.restype = ctypes.c_void_p
+    _kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    _kernel32.GlobalSize.restype = ctypes.c_size_t
+    _kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+    _kernel32.GlobalUnlock.restype = ctypes.c_bool
+    _kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
 
 _OPEN_RETRIES = 5
 _OPEN_RETRY_DELAY_S = 0.03  # 微信等程序复制后可能短暂占用剪贴板
@@ -96,7 +100,10 @@ def read_text() -> str | None:
     """读剪贴板文本；剪贴板为空/非文本/被占用时返回 None。
 
     降级顺序：CF_UNICODETEXT → CF_TEXT（ANSI）→ HTML Format 纯文本。
+    非 Windows 平台没有 Win32 剪贴板读取，直接返回 None（前端可手动输入）。
     """
+    if _user32 is None:
+        return None
     last_err = None
     for attempt in range(_OPEN_RETRIES):
         if _user32.OpenClipboard(None):

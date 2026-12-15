@@ -395,6 +395,19 @@ def sync_all() -> dict:
             except Exception as e:
                 log.warning("课表配速同步失败（非致命）: %s", e)
 
+        # 4.2) 课表自适应（决赛新增）：按最近健康 + 负荷 + 实际训练识别结果，
+        #      自动生成未来几天的课表调整建议（本地规则，零成本）——全部为
+        #      pending，必须在教练页人工点「批准」才生效，不自动改课表。
+        if not settings_service.is_mock_mode():
+            try:
+                from ..services import adapt_service
+                ad = adapt_service.propose(today=dates.today())
+                if ad and ad.get("adjustments") is not None:
+                    stats["auto_adapt"] = ad.get("summary") or (
+                        f"课表自适应建议 {ad.get('adjustments', 0)} 项（待批准）")
+            except Exception as e:
+                log.warning("课表自适应建议生成失败（非致命）: %s", e)
+
         # 4.5) 同步后 → AI 教练自动分析（新训练点评 + 未来几天建议，消息
         #      kind=sync_analysis）。自 4.6 起在后台 daemon 线程执行：分析要
         #      调 LLM（慢/429/超时可达分钟级），不能让它拖住同步按钮。
@@ -416,7 +429,8 @@ def sync_all() -> dict:
                 or stats.get("mock_purged") or stats.get("auto_analysis")
                 or stats.get("health_backfill") or stats.get("details_backfilled")
                 or stats.get("structures_refreshed")
-                or stats.get("max_hr_inferred")):
+                or stats.get("max_hr_inferred")
+                or stats.get("auto_adapt")):
             if meta.get("last_stats"):
                 stats = {k: v for k, v in meta["last_stats"].items()
                          if not (k.startswith("plan_") or k.startswith("auto_analysis")
@@ -551,42 +565,82 @@ def _backfill_activity_details(missing: list[dict], source: str = SOURCE) -> int
 
 
 def _auto_link_plan_activities(today: date) -> int:
-    """把过期课表与实际跑步按日配对，补 completed_activity_id。
+    """把过期课表与实际跑步按「智能识别」配对，补 completed_activity_id。
 
     读取侧的 auto_done 只影响显示，库里始终是空的（真实库 5631 节课只有 4 条
     关联）——执行率、周报、AI 复盘都拿不到「哪节课被哪次跑完成」。这里只补
     空值、只处理已过去的日期，不覆盖手动标记，也不改 status。
+
+    配对依据不再只是「同日跑够一半距离」，而是先识别实际训练类型（间歇/阈值/
+    轻松/长距离…），只在类型相容 + 距离达标时建立关联（session_match）。
     """
-    from ..db.repos import plan_repo
-    from ..domain import load_metrics
+    from ..db.repos import plan_repo, profile_repo
+    from ..domain import load_metrics, session_match
     plan = plan_repo.get_active_plan()
     if not plan:
         return 0
     end = (today - timedelta(days=1)).isoformat()
     if end < plan["start_date"]:
         return 0
-    todo = [w for w in plan_repo.get_workouts(plan["id"], plan["start_date"], end)
+    all_rows = plan_repo.get_workouts(plan["id"], plan["start_date"], end)
+    todo = [w for w in all_rows
             if not w.get("completed_activity_id") and w.get("status") != "skipped"
             and (w.get("distance_km") or 0) > 0]
     if not todo:
         return 0
-    by_day: dict[str, list[dict]] = {}
-    for a in activity_repo.list_activities(plan["start_date"], end, limit=1000):
-        if not (a.get("distance_m") and load_metrics.is_running(a.get("sport"))):
-            continue
-        day = dates.ts_to_date(a["start_ts"]).isoformat()
-        by_day.setdefault(day, []).append(a)
+    acts = [a for a in activity_repo.list_activities(plan["start_date"], end, limit=1500)
+            if a.get("distance_m") and load_metrics.is_running(a.get("sport"))]
+    profile = profile_repo.get_profile() or {}
+    matched = session_match.match_period(all_rows, acts, profile)["matches"]
     linked = 0
     for w in todo:
-        cands = by_day.get(w["date"]) or []
-        if not cands:
+        m = matched.get(w["id"])
+        if not m:
             continue
-        best = max(cands, key=lambda a: a.get("distance_m") or 0)
-        need_m = max(0.8, float(w["distance_km"]) * 0.5) * 1000
-        if (best.get("distance_m") or 0) >= need_m:
-            if plan_repo.link_completed_activity(w["id"], best["id"]):
-                linked += 1
+        aid = m["activity"].get("id")
+        if aid and plan_repo.link_completed_activity(w["id"], aid):
+            linked += 1
     return linked
+
+
+def refresh_recent(hours: int = 48) -> dict:
+    """AI 教练的「借助数据源端口读最新数据」（轻量实时读取，不跑全量同步）。
+
+    通过当前配置的数据源适配器（佳明官方 Personal API / 佳明账号 / 高驰 MCP）
+    拉取最近 N 小时的活动概要 + 最近 2 天健康数据并入库，然后让教练上下文
+    用上这些最新数据。不推进全量同步游标、不触发计划重建与自动分析，失败
+    抛异常由调用方降级。
+    """
+    if settings_service.is_mock_mode():
+        return {"source": "mock", "source_label": "Mock 模式", "activities": 0,
+                "activities_new": 0, "health_days": 0}
+    adapter = get_adapter()
+    adapter.login()
+    src = _activity_source(adapter)
+    since = datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours or 48)))
+    total = new_count = 0
+    for a in adapter.fetch_activities(since, limit=100):
+        if (a.duration_s or 0) < MIN_VALID_DURATION_S or (a.distance_m or 0) <= 0:
+            continue
+        total += 1
+        _, is_new = activity_repo.upsert_activity(_activity_to_row(a, src))
+        if is_new:
+            new_count += 1
+    health_days = 0
+    health_error = None
+    try:
+        today = dates.today()
+        for h in adapter.fetch_daily_health(today - timedelta(days=1), today):
+            health_repo.upsert_daily_health(h.date.isoformat(), _health_to_fields(h, src))
+            health_days += 1
+    except Exception as e:  # 健康接口失败不影响活动数据的实时读取
+        health_error = str(e)
+        log.warning("教练实时读取健康数据失败（非致命）: %s", e)
+    label = settings_service.DATA_SOURCE_LABELS.get(
+        settings_service.get_data_source(), settings_service.get_data_source())
+    return {"source": getattr(adapter, "name", "garmin"), "source_label": label,
+            "activities": total, "activities_new": new_count,
+            "health_days": health_days, **({"health_error": health_error} if health_error else {})}
 
 
 def _fetch_health_chunks(adapter: GarminAdapter, start: date, end: date) -> list[RawDailyHealth]:

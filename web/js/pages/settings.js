@@ -532,6 +532,7 @@ export function initSettings() {
       if (st.health_backfill) parts.push(st.health_backfill);
       if (st.health_error) parts.push(`健康本轮未拉到`);
       if (st.plan_rebuilt) parts.push(`课表已按 VDOT ${st.plan_vdot} 更新`);
+      if (st.auto_adapt) parts.push(`🧭 ${st.auto_adapt}`);
       if (st.mock_purged) parts.push(`清理演示数据 ${st.mock_purged} 条`);
       if (st.auto_analysis) parts.push(`📊 ${st.auto_analysis}`);
       if (st.auto_analysis_error) parts.push(st.auto_analysis_error);

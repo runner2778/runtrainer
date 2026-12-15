@@ -105,13 +105,17 @@ def ability_assessment(today: date | None = None, window_days: int | None = None
         rows = [w for w in rows
                 if plan["start_date"] <= w["date"] <= plan["race_date"]]
         run_day: dict[str, float] = {}
+        acts_by_day: dict[str, list] = {}
         for a in acts_year:
             if (a.get("date") and a.get("distance_m")
                     and load_metrics.is_running(a.get("sport"))):
                 run_day[a["date"]] = run_day.get(a["date"], 0.0) \
                     + a["distance_m"] / 1000.0
-        plan_exec = ab.quality_execution(rows, today=today,
-                                         auto_done=load_metrics.workout_auto_done(rows, run_day))
+                acts_by_day.setdefault(a["date"], []).append(a)
+        plan_exec = ab.quality_execution(
+            rows, today=today,
+            auto_done=load_metrics.workout_auto_done(
+                rows, run_day, activities_by_day=acts_by_day, profile=prof))
     personal_history = _personal_history_load()
     samples_fn = _samples_reader(acts_year)
     # 近一年各距离最佳成绩（比赛硬证据 + 长跑最快分段）+ 训练保持度：
@@ -217,14 +221,17 @@ def _replay_race(history: list[dict], race: dict, acts_year: list[dict],
             (day - timedelta(days=1)).isoformat())
         rows = [w for w in rows if plan["start_date"] <= w["date"] <= day.isoformat()]
         run_day: dict[str, float] = {}
+        acts_by_day: dict[str, list] = {}
         for a in acts_year:
             if (a.get("date") and a.get("distance_m")
                     and load_metrics.is_running(a.get("sport"))):
                 run_day[a["date"]] = run_day.get(a["date"], 0.0) \
                     + a["distance_m"] / 1000.0
+                acts_by_day.setdefault(a["date"], []).append(a)
         plan_exec = ab.quality_execution(
             rows, today=day,
-            auto_done=load_metrics.workout_auto_done(rows, run_day))
+            auto_done=load_metrics.workout_auto_done(
+                rows, run_day, activities_by_day=acts_by_day, profile=prof))
     max_hr = ab.estimate_max_hr(prof.get("max_hr"), acts_win)
     samples_fn = _samples_reader(acts_pre)
     year_bests = ab.distance_bests(acts_pre, get_samples=samples_fn,

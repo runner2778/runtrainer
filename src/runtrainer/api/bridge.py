@@ -310,11 +310,15 @@ class Api:
         auto: set[int] = set()
         if start_date and end_date:
             runs: dict[str, float] = {}
+            acts_by_day: dict[str, list] = {}
             for a in activity_repo.list_activities(start_date, end_date, limit=2000):
                 if a.get("distance_m") and load_metrics.is_running(a.get("sport")):
                     day = _dates.ts_to_date(a["start_ts"]).isoformat()
                     runs[day] = runs.get(day, 0.0) + a["distance_m"] / 1000.0
-            auto = load_metrics.workout_auto_done(ws, runs)
+                    acts_by_day.setdefault(day, []).append(a)
+            auto = load_metrics.workout_auto_done(
+                ws, runs, activities_by_day=acts_by_day,
+                profile=profile_repo.get_profile() or {})
         for w in ws:
             w["auto_done"] = w["id"] in auto
         return ws
@@ -357,14 +361,18 @@ class Api:
         from ..domain import load_metrics
         # 实际跑步按日汇总（只认跑步：跨训练不是执行课表）
         runs_day: dict[str, float] = {}
+        acts_by_day: dict[str, list] = {}
         for a in activity_repo.list_activities(plan["start_date"], today_s, limit=3000):
             if a.get("distance_m") and load_metrics.is_running(a.get("sport")):
                 day = dates.ts_to_date(a["start_ts"]).isoformat()
                 runs_day[day] = runs_day.get(day, 0.0) + a["distance_m"] / 1000.0
-        # 完成进度：已过日期课 + 自动完成判定（当天跑步 ≥ 半程计划量视为已执行，
-        # 用户不手动勾完成也能推进进度）
+                acts_by_day.setdefault(day, []).append(a)
+        # 完成进度：已过日期课 + 智能识别自动完成（按实际训练类型/结构与计划课匹配，
+        # 类型不符不算完成；用户不手动勾完成也能推进进度）
         past = [w for w in ws if w["date"] <= today_s]
-        auto = load_metrics.workout_auto_done(past, runs_day)
+        auto = load_metrics.workout_auto_done(
+            past, runs_day, activities_by_day=acts_by_day,
+            profile=profile_repo.get_profile() or {})
         done = sum(1 for w in past
                    if w["status"] == "completed" or w["id"] in auto)
         # 近 4 周执行覆盖（窗口不早于计划开始日；按计划日配对、逐日封顶，

@@ -170,23 +170,40 @@ def plan_coverage(planned_rows: list[dict], runs_day: dict[str, float]) -> dict:
     }
 
 
-def workout_auto_done(planned_rows: list[dict], runs_day: dict[str, float]) -> set[int]:
+def workout_auto_done(planned_rows: list[dict], runs_day: dict[str, float],
+                      activities_by_day: dict[str, list[dict]] | None = None,
+                      profile: dict | None = None) -> set[int]:
     """计划课按当日实际跑步的自动完成判定（读取侧，不写库）。
 
-    用户常不手动勾「完成」，真实库所有课停在 planned → 进度/完成度永远 0。
-    这里按日期配对：同一天多节课/多次跑按计划跑量从大到小、跑步从大到小
-    贪心摊分（让每节有距离的课尽量摊到当日跑量）；某课摊到 ≥ 其计划跑量
-    一半（至少 0.8km，无距离课按 1km 计）视为已执行。已显式跳过
-    (status='skipped') 与力量课（STRENGTH，无跑量语义）不参与。返回
-    planned_workouts id 集合。
+    传入 activities_by_day（按日期分组的活动行，含 structure_json/avg_hr 等）
+    时走「智能识别」：先识别每次实际跑步的真实类型（间歇/阈值/轻松/长距离…），
+    只在「类型相容 + 距离达标」时算完成某节计划课（session_match.match_day）——
+    计划阈值课、实际轻松跑不会再被当成完成。
+
+    未传 activities_by_day 时保留旧的仅按跑量的贪心摊分（向后兼容旧调用方）：
+    同一天多节课/多次跑按计划跑量从大到小摊分，摊到 ≥ 计划量一半（至少 0.8km）
+    视为已执行。已显式跳过 (status='skipped') 与力量课不参与。返回 id 集合。
     """
     from collections import defaultdict
+    if activities_by_day is not None:
+        from . import session_match
+        by_day: dict[str, list] = defaultdict(list)
+        for w in planned_rows:
+            by_day[str(w["date"])[:10]].append(w)
+        done: set[int] = set()
+        for day, ws in by_day.items():
+            acts = activities_by_day.get(day) or []
+            if not acts:
+                continue
+            res = session_match.match_day(ws, acts, profile)
+            done.update(res["matches"].keys())
+        return done
     by_day: dict[str, list] = defaultdict(list)
     for w in planned_rows:
         if w.get("status") == "skipped" or w.get("kind") == "STRENGTH":
             continue
         by_day[str(w["date"])[:10]].append(w)
-    done: set[int] = set()
+    done = set()
     for day, ws in by_day.items():
         pool = [float(runs_day.get(day) or 0)]
         if pool[0] <= 0:
