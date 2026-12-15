@@ -49,7 +49,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=True,   # 保留控制台便于查看日志/selfcheck；正式可改 False
+    console=False,  # 无控制台窗口（双击即见应用窗；selfcheck 结果写日志）
     disable_windowed_traceback=False,
 )
 coll = COLLECT(
