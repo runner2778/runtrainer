@@ -18,8 +18,10 @@ from ..domain.workout_analysis import infer_max_hr
 from ..services import settings_service
 from ..utils import dates
 from .adapter import AdapterError, GarminAdapter, RawActivity, RawDailyHealth
+from .coros_adapter import CorosAdapter
 from .garminconnect_adapter import GarminConnectAdapter
 from .mock_adapter import MockAdapter
+from .personal_api_adapter import GarminPersonalApiAdapter
 
 log = logging.getLogger(__name__)
 
@@ -137,18 +139,39 @@ def _maybe_auto_analyze_async() -> str | None:
 
 
 def get_adapter() -> GarminAdapter:
-    """按设置返回适配器：mock 模式无账号亦可跑通全链路。"""
+    """按设置返回适配器：mock / 佳明账号密码 / 佳明官方 Personal API / 高驰 COROS。"""
     if settings_service.is_mock_mode():
         return MockAdapter()
+    source = settings_service.get_data_source()
+    if source == "garmin_personal":
+        api_key = settings_service.get_garmin_api_key()
+        if not api_key:
+            raise AdapterError("请先在设置页粘贴 Garmin Personal API Key")
+        return GarminPersonalApiAdapter(api_key, is_cn=settings_service.is_garmin_cn())
+    if source == "coros":
+        tokens = settings_service.get_coros_tokens()
+        if not tokens:
+            raise AdapterError("请先在设置页连接高驰（COROS）账号")
+        return CorosAdapter(tokens, on_tokens=settings_service.set_coros_tokens)
     username, password = settings_service.get_garmin_credentials()
     if not username or not password:
         raise AdapterError("请先在设置页配置 Garmin 账号")
     return GarminConnectAdapter(username, password, is_cn=settings_service.is_garmin_cn())
 
 
-def _activity_to_row(a: RawActivity) -> dict:
+def _activity_source(adapter: GarminAdapter) -> str:
+    """活动 source 列：佳明系（账号/官方 API/mock）沿用 garmin，高驰为 coros。
+
+    同步状态行与断点键仍统一用 SOURCE="garmin"（表示「手表数据同步」这一通道），
+    只有活动/健康行按实际品牌标注来源。
+    """
+    name = getattr(adapter, "name", "garmin") or "garmin"
+    return "garmin" if name in ("garmin", "mock") else name
+
+
+def _activity_to_row(a: RawActivity, source: str = SOURCE) -> dict:
     return {
-        "source": SOURCE, "external_id": a.external_id, "file_path": None,
+        "source": source, "external_id": a.external_id, "file_path": None,
         "name": a.name, "sport": a.sport, "start_ts": a.start_ts,
         "tz_offset_min": a.tz_offset_min, "duration_s": a.duration_s,
         "distance_m": a.distance_m, "avg_pace_s_km": a.avg_pace_s_km,
@@ -168,9 +191,9 @@ def _activity_to_row(a: RawActivity) -> dict:
     }
 
 
-def _health_to_fields(h: RawDailyHealth) -> dict:
+def _health_to_fields(h: RawDailyHealth, source: str = SOURCE) -> dict:
     return {
-        "source": SOURCE, "sleep_start_ts": h.sleep_start_ts, "sleep_end_ts": h.sleep_end_ts,
+        "source": source, "sleep_start_ts": h.sleep_start_ts, "sleep_end_ts": h.sleep_end_ts,
         "sleep_duration_s": h.sleep_duration_s, "deep_s": h.deep_s, "light_s": h.light_s,
         "rem_s": h.rem_s, "awake_s": h.awake_s, "sleep_score": h.sleep_score,
         "resting_hr": h.resting_hr, "avg_hr": h.avg_hr, "max_hr": h.max_hr,
@@ -200,6 +223,7 @@ def sync_all() -> dict:
             _note_auth_failure(str(e))
             raise
         _note_auth_success()
+        src = _activity_source(adapter)
         stats = {"profile": False, "activities": 0, "health_days": 0}
 
         # 1) 档案：真实适配器以新数据覆盖（含身高体重/vo2max），
@@ -244,7 +268,7 @@ def sync_all() -> dict:
             if (a.duration_s or 0) < MIN_VALID_DURATION_S or (a.distance_m or 0) <= 0:
                 skipped += 1
                 continue
-            _, is_new = activity_repo.upsert_activity(_activity_to_row(a))
+            _, is_new = activity_repo.upsert_activity(_activity_to_row(a, src))
             created += 1 if is_new else 0
         stats["activities"] = created
         if skipped:
@@ -268,9 +292,9 @@ def sync_all() -> dict:
         if not settings_service.is_mock_mode():
             cutoff = int((datetime.now(timezone.utc)
                           - timedelta(days=DETAIL_BACKFILL_WINDOW_DAYS)).timestamp())
-            missing = activity_repo.list_detail_missing(cutoff, SOURCE)
+            missing = activity_repo.list_detail_missing(cutoff, src)
             if missing:
-                filled = _backfill_activity_details(missing)
+                filled = _backfill_activity_details(missing, src)
                 if filled:
                     stats["details_backfilled"] = filled
 
@@ -281,7 +305,7 @@ def sync_all() -> dict:
             from ..domain.workout_analysis import STRUCTURE_VERSION
             if int(meta.get("structure_version") or 0) < STRUCTURE_VERSION:
                 try:
-                    refreshed = _refresh_structures(cutoff)
+                    refreshed = _refresh_structures(cutoff, src)
                     meta["structure_version"] = STRUCTURE_VERSION
                     if refreshed:
                         stats["structures_refreshed"] = refreshed
@@ -304,7 +328,7 @@ def sync_all() -> dict:
                 log.warning("健康数据本轮拉取失败（非致命，下轮重试）: %s", e)
             pulled = []
             for h in days:
-                health_repo.upsert_daily_health(h.date.isoformat(), _health_to_fields(h))
+                health_repo.upsert_daily_health(h.date.isoformat(), _health_to_fields(h, src))
                 stats["health_days"] += 1
                 pulled.append(h.date)
             if pulled:
@@ -344,7 +368,7 @@ def sync_all() -> dict:
         #      仅真实模式；档案缺失时直接填，已有值与推断差 >8 bpm 才覆盖
         #      （2-3 bpm 的差异视为手表测量波动，不动用户手动设置的值）
         if not settings_service.is_mock_mode():
-            peaks = activity_repo.list_sample_peak_hr(source=SOURCE, limit=5000)
+            peaks = activity_repo.list_sample_peak_hr(source=src, limit=5000)
             inf = infer_max_hr(peaks) if peaks else None
             if inf:
                 prof = profile_repo.get_profile() or {}
@@ -419,13 +443,14 @@ def sync_all() -> dict:
         raise AdapterError(err) from e
 
 
-def _save_activity_detail(detail: RawActivity, structure: list[dict]) -> int:
+def _save_activity_detail(detail: RawActivity, structure: list[dict],
+                          source: str = SOURCE) -> int:
     """详情入库：采样曲线 + 训练内容结构。返回活动 id。"""
     from ..domain.workout_analysis import analyze_structure
-    row = _activity_to_row(detail)
+    row = _activity_to_row(detail, source)
     # 保留已存活动的主体字段（start_ts 以已存为准）。
     # UNIQUE(source, external_id) 索引直达，替代此前全表线性扫描（N 活动 O(N²)）
-    existing = activity_repo.get_by_external(SOURCE, detail.external_id)
+    existing = activity_repo.get_by_external(source, detail.external_id)
     if existing:
         row["start_ts"] = existing["start_ts"]
         row["tz_offset_min"] = existing["tz_offset_min"]
@@ -458,11 +483,11 @@ def _save_activity_detail(detail: RawActivity, structure: list[dict]) -> int:
     return aid
 
 
-def _refresh_structures(cutoff_ts: int) -> int:
+def _refresh_structures(cutoff_ts: int, source: str = SOURCE) -> int:
     """用库内采样重算分段结构（分段规则升级后的一次性回填，不联网）。"""
     from ..domain.workout_analysis import analyze_structure
     refreshed = 0
-    for a in activity_repo.list_structure_refresh_rows(cutoff_ts, SOURCE):
+    for a in activity_repo.list_structure_refresh_rows(cutoff_ts, source):
         laps = json.loads(a["laps_json"]) if a["laps_json"] else []
         samples = activity_repo.get_samples(a["id"])
         structure = analyze_structure(laps, a["duration_s"], a["distance_m"], samples=samples)
@@ -472,7 +497,7 @@ def _refresh_structures(cutoff_ts: int) -> int:
     return refreshed
 
 
-def _backfill_activity_details(missing: list[dict]) -> int:
+def _backfill_activity_details(missing: list[dict], source: str = SOURCE) -> int:
     """缺详情活动回填（DETAIL_BACKFILL_WINDOW_DAYS 窗口内），并行加速。
 
     - 速度：串行 2 请求/活动改为小线程池（3 worker，各自独立登录实例——
@@ -506,7 +531,7 @@ def _backfill_activity_details(missing: list[dict]) -> int:
             detail = _adapter().fetch_activity_detail(external_id)
             structure = analyze_structure(detail.laps, detail.duration_s, detail.distance_m,
                                           samples=detail.samples)
-            aid = _save_activity_detail(detail, structure)
+            aid = _save_activity_detail(detail, structure, source)
             activity_repo.mark_detail_attempted(aid)
             return 1
         except Exception as e:

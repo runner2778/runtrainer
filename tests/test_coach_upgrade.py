@@ -345,7 +345,10 @@ class TestPromptBlocks:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def plan_fixture():
+def plan_fixture(monkeypatch):
+    # 该组用例基于固定的 TODAY=2026-10-03 构造；不钉住日期时，随着真实日期推移
+    # 比赛日会进入 2 周内，课表生成器校验失败（此前 3 个用例因此随时间报错）
+    monkeypatch.setattr("runtrainer.utils.dates.today", lambda: TODAY)
     race = TODAY + timedelta(days=84)
     payload = plan_service.create_goal_and_plan({
         "goal": {"distance_m": 21097, "race_date": race.isoformat(),

@@ -153,6 +153,13 @@ async function loadBackendPrefs(store) {
 const AUTO_SYNC_INTERVAL_MS = 300000;
 let syncLoopBusy = false;  // 上一轮未结束（如首次全量同步耗时较长）时跳过本轮，避免堆叠
 
+// 当前数据源是否已配置好（佳明账号密码 / 佳明 Personal API Key / 高驰授权）
+function watchConfigured(s) {
+  if (s.data_source === 'garmin_personal') return !!s.has_garmin_api_key;
+  if (s.data_source === 'coros') return !!s.coros_connected;
+  return !!s.has_garmin_password;
+}
+
 async function runSyncOnce(store, { announce = false, settings = null } = {}) {
   // 整轮同步（含等待）只允许一个：启动同步可能超 120s，周期 tick 撞上来时
   // 直接跳过，避免重复发起 sync_garmin（后端锁只能挡住并发线程，挡不住重复请求）
@@ -162,9 +169,9 @@ async function runSyncOnce(store, { announce = false, settings = null } = {}) {
   try {
     try { ({ call } = await import('./api.js')); } catch (e) { return; }
     const s = settings || await call('get_settings').catch(() => null);
-    if (!s || !s.has_garmin_password || s.mock_mode) return;
+    if (!s || !watchConfigured(s) || s.mock_mode) return;
     const before = (s.sync_states || []).find((x) => x.source === 'garmin') || {};
-    if (announce) store.syncBanner = '🔄 正在同步 Garmin 数据…';
+    if (announce) store.syncBanner = '🔄 正在同步手表数据…';
     const res = await call('sync_garmin').catch(() => null);
     // 后端锁：已有同步在跑，本轮静默跳过（其结果由在跑的那轮负责广播）
     if (res && res.data && res.data.already_running) return;
@@ -215,7 +222,7 @@ async function periodicSync(store) {
   try {
     const { call } = await import('./api.js');
     const s = await call('get_settings').catch(() => null);
-    if (!s || !s.auto_sync_enabled || !s.has_garmin_password || s.mock_mode) return;
+    if (!s || !s.auto_sync_enabled || !watchConfigured(s) || s.mock_mode) return;
     await runSyncOnce(store, { announce: false, settings: s });
   } catch (e) { /* 静默：下一轮重试 */ }
 }

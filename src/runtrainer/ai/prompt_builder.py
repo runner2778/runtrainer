@@ -649,6 +649,59 @@ def build_chat(ctx: dict, history: list[dict], web: list[dict] | None = None) ->
                      f"（{cons['run_week_pct']}%）；近 4 周周均 {cons['recent_4w_avg_km']}km，"
                      f"约为全年周均的 {cons['recent_vs_year_pct']}%")
 
+    dq = ctx.get("data_query") or None
+    if dq:
+        lines.append(f"【按需检索的训练数据（系统从本地数据库查出；问题涉及「{dq['label']}」时以此为准）】")
+        lines.append(f"查询范围：{dq['start']} 至 {dq['end']}（{dq['label']}）")
+        tot = dq.get("totals")
+        if tot:
+            parts = [f"共 {tot['count']} 次跑步", f"合计 {tot['km']} km", f"累计 {tot['hours']} 小时"]
+            if tot.get("avg_pace_s_km"):
+                parts.append(f"整体平均配速 {_fmt_pace(tot['avg_pace_s_km'])}/km")
+            if tot.get("avg_hr"):
+                parts.append(f"平均心率 {tot['avg_hr']:g} bpm")
+            parts.append(f"最长单次 {tot['longest_km']} km（{tot['longest_date']}）")
+            lines.append("汇总：" + "，".join(parts))
+        acts = dq.get("activities") or []
+        if acts:
+            head = "逐次明细（最新在前）"
+            if dq.get("truncated"):
+                head += f"：只列最近 {len(acts)} 条，该时段共 {tot['count']} 条"
+            lines.append(head + "：")
+            for a in acts:
+                bits = [f"- {a['date']} {a['distance_km']:g}km"]
+                if a.get("duration_min"):
+                    bits.append(f"{a['duration_min']:g} 分钟")
+                if a.get("avg_pace_s_km"):
+                    bits.append(f"{_fmt_pace(a['avg_pace_s_km'])}/km")
+                if a.get("avg_hr"):
+                    hr = f"心率 {a['avg_hr']:g}"
+                    if a.get("max_hr"):
+                        hr += f"/{a['max_hr']:g}"
+                    bits.append(hr)
+                if a.get("rpe"):
+                    bits.append(f"RPE {a['rpe']}")
+                if a.get("name"):
+                    bits.append(f"「{a['name']}」")
+                lines.append(" ".join(bits))
+        else:
+            lines.append("该时间段没有跑步活动记录（如实说明没有，不要编造）。")
+        hl = dq.get("health")
+        if hl:
+            hp = [f"{hl['days']} 天健康记录"]
+            if hl.get("avg_sleep_h"):
+                hp.append(f"平均睡眠 {hl['avg_sleep_h']} 小时")
+            if hl.get("avg_hrv_ms"):
+                hp.append(f"平均 HRV {hl['avg_hrv_ms']} ms")
+            if hl.get("avg_resting_hr"):
+                hp.append(f"平均静息心率 {hl['avg_resting_hr']:g} bpm")
+            if hl.get("avg_stress"):
+                hp.append(f"平均压力 {hl['avg_stress']:g}")
+            lines.append("健康数据：" + "，".join(hp))
+        else:
+            lines.append("健康数据：该时段本地库没有健康记录。")
+        lines.append("以上数字均来自本地数据库精确查询，回答相关问题时直接引用，不要自行估算或改写。")
+
     if web:
         lines.append("【联网检索结果（本次知识问题的最新网页，回答可引用并标注 [编号]）】")
         for i, r in enumerate(web, 1):

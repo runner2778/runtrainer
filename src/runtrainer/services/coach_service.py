@@ -66,10 +66,18 @@ def _make_client(extra_requested: bool):
                 f"未配置 {info['label']} 的 API Key，请在设置页配置；"
                 "或改选「智谱 GLM（免费）」/「Ollama 本地」免费方案")
         model = settings_service.get_ai_model()
+        base_url = info["base_url"]
+        if info.get("custom_base_url"):
+            # 自定义 OpenAI 兼容服务：Base URL 与模型名都由用户在设置页内部填写
+            base_url = settings_service.get_ai_custom_base_url()
+            if not base_url or not base_url.lower().startswith(("http://", "https://")):
+                raise RuntimeError("未配置自定义 AI 服务的 Base URL（需以 http:// 或 https:// 开头），请在设置页填写")
+            if not model:
+                raise RuntimeError("未填写自定义 AI 服务的模型名，请在设置页填写")
         # 模型不在该服务商候选且服务商非自由输入 → 回落默认模型
         if not info.get("free_text") and model not in info["models"]:
             model = info["models"][0]
-        return DeepSeekClient(key or "", model, base_url=info["base_url"],
+        return DeepSeekClient(key or "", model, base_url=base_url,
                               max_tokens=info.get("max_tokens", 4096),
                               extra_body=resolve_extra_body(provider, model))
     if extra_requested:
@@ -1316,6 +1324,86 @@ def _maybe_web_search(text: str) -> list[dict] | None:
         return None
 
 
+def _on_demand_data(today: date, message: str) -> dict | None:
+    """AI 教练的「读运动数据」工具：消息里有时间范围 + 数据查询词时查本地库。
+
+    默认上下文只带近 30 天活动 / 近 14 天健康；问到更早的月份、「总跑量」等
+    就由这里解析时间范围并直接从 SQLite 查出汇总与逐次明细，注入提示词。
+    非查询类消息返回 None（不增加 prompt 体积）。
+    """
+    from ..domain import data_query
+    q = data_query.parse_query(message, today)
+    if not q:
+        return None
+    if q.get("all_time") and not q["ranges"]:
+        start_d = today - timedelta(days=3650)
+        end_d = today
+        label = q["label"]
+    else:
+        ranges = q["ranges"]
+        start_d = min(date.fromisoformat(r["start"]) for r in ranges)
+        end_d = max(date.fromisoformat(r["end"]) for r in ranges)
+        label = q["label"]
+    # list_activities 的 end_date 为闭区间（内部取当天 24 点开区间上界）
+    acts = [a for a in activity_repo.list_activities(
+        start_d.isoformat(), end_d.isoformat(), limit=3000)
+        if (a.get("distance_m") or 0) > 0]
+    rows = []
+    for a in acts:
+        rows.append({
+            "date": dates.ts_to_date(a["start_ts"]).isoformat(),
+            "name": a.get("name") or "",
+            "distance_km": round((a.get("distance_m") or 0) / 1000.0, 2),
+            "duration_min": round((a.get("duration_s") or 0) / 60.0, 1),
+            "avg_pace_s_km": round(a["avg_pace_s_km"], 1) if a.get("avg_pace_s_km") else None,
+            "avg_hr": a.get("avg_hr"),
+            "max_hr": a.get("max_hr"),
+            "feel": a.get("feel"),
+            "rpe": a.get("rpe"),
+        })
+    totals = None
+    if rows:
+        total_dist = sum(r["distance_km"] for r in rows)
+        total_dur = sum(r["duration_min"] for r in rows)
+        hr_vals = [r["avg_hr"] for r in rows if r.get("avg_hr")]
+        longest = max(rows, key=lambda r: r["distance_km"])
+        totals = {
+            "count": len(rows),
+            "km": round(total_dist, 1),
+            "hours": round(total_dur / 60.0, 1),
+            "avg_pace_s_km": round(total_dur * 60 / total_dist, 1) if total_dist else None,
+            "avg_hr": round(sum(hr_vals) / len(hr_vals), 1) if hr_vals else None,
+            "longest_km": longest["distance_km"],
+            "longest_date": longest["date"],
+        }
+    health_rows = health_repo.get_health(start_d.isoformat(), end_d.isoformat())
+    health = None
+    if health_rows:
+        def _avg(key):
+            vals = [h[key] for h in health_rows if h.get(key) is not None]
+            return round(sum(vals) / len(vals), 1) if vals else None
+        sleep_h = [h["sleep_duration_s"] / 3600 for h in health_rows
+                   if h.get("sleep_duration_s")]
+        health = {
+            "days": len(health_rows),
+            "avg_sleep_h": round(sum(sleep_h) / len(sleep_h), 1) if sleep_h else None,
+            "avg_hrv_ms": _avg("hrv_avg_ms"),
+            "avg_resting_hr": _avg("resting_hr"),
+            "avg_stress": _avg("stress_avg"),
+        }
+    if not rows and not health:
+        return None
+    return {
+        "label": label,
+        "start": start_d.isoformat(),
+        "end": end_d.isoformat(),
+        "activities": rows[:40],     # 最新在前，最多 40 条（更多时注明总数）
+        "truncated": len(rows) > 40,
+        "totals": totals,
+        "health": health,
+    }
+
+
 def chat(message: str) -> dict:
     """教练聊天：主观意愿/健康数据 → 回复 + 可批准的调整 + 档案更新。"""
     from . import settings_service
@@ -1331,6 +1419,8 @@ def chat(message: str) -> dict:
     # 训练者这条消息像改课请求 → 提示词附上远期课表（+7 天至比赛），
     # AI 才能针对未来任意周给出带正确 id/日期的调整建议
     ctx["show_full_plan"] = "plan" in _chat_intent(message)
+    # AI 教练的「读运动数据」：问到指定时间段/总跑量时按需查库，注入精确数据块
+    ctx["data_query"] = _on_demand_data(today, message)
     # 等级/标准/纪录类问题且联网没查到 → 提示词里明写「本轮无权威数据源」，
     # 堵住「凭记忆报一个标准值再拿它推差距」
     ctx["ask_standard"] = _ask_standard(message)
@@ -1428,7 +1518,7 @@ def auto_analyze_new_activities(new_acts: list[tuple[str, int]] | None = None,
         lookback = today - timedelta(days=ANALYSIS_LOOKBACK_DAYS)
         fresh = [(a["external_id"], a["start_ts"]) for a in
                  activity_repo.list_activities(lookback.isoformat(), limit=800)
-                 if a.get("source") == "garmin" and int(a["start_ts"]) > last_ts]
+                 if a.get("source") in ("garmin", "coros") and int(a["start_ts"]) > last_ts]
     else:
         fresh = [(eid, ts) for eid, ts in new_acts if int(ts) > last_ts]
     if not fresh:
@@ -1442,7 +1532,7 @@ def auto_analyze_new_activities(new_acts: list[tuple[str, int]] | None = None,
     to_analyze = {eid for eid, _ in fresh_sorted[:30]}
     new_rows = sorted(
         (a for a in activity_repo.list_activities(limit=500)
-         if a.get("source") == "garmin" and a.get("external_id") in to_analyze),
+         if a.get("source") in ("garmin", "coros") and a.get("external_id") in to_analyze),
         key=lambda a: a["start_ts"], reverse=True)
     if not new_rows:
         return None

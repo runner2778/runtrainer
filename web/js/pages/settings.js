@@ -62,10 +62,16 @@ const HTML = `
             </select>
           </div>
           <p class="muted mt8" x-text="aiHint()"></p>
+          <template x-if="provInfo() && provInfo().custom_base_url">
+            <div class="form-row">
+              <label>Base URL（OpenAI 兼容接口地址，形如 https://api.xxx.com/v1）</label>
+              <input x-model="aiCustomBaseUrl" placeholder="https://api.example.com/v1">
+            </div>
+          </template>
           <template x-if="provFreeText()">
             <div class="form-row">
-              <label>模型（输入本地已拉取的模型名）</label>
-              <input x-model="aiModel" list="ai-model-suggest">
+              <label x-text="provInfo() && provInfo().custom_base_url ? '模型名（填写服务商提供的模型 ID）' : '模型（输入本地已拉取的模型名）'"></label>
+              <input x-model="aiModel" list="ai-model-suggest" :placeholder="provInfo() && provInfo().custom_base_url ? '如 qwen-plus / doubao-1.5-pro / deepseek-chat' : ''">
               <datalist id="ai-model-suggest">
                 <template x-for="m in modelOptions()" :key="m"><option :value="m"></option></template>
               </datalist>
@@ -114,46 +120,124 @@ const HTML = `
 
   <div>
     <div class="card">
-      <h2>Garmin 数据同步</h2>
-      <template x-if="!hasGarminPassword">
+      <h2>运动数据源</h2>
+      <div class="form-row">
+        <label>手表数据来源</label>
+        <select x-model="dataSource" @change="saveDataSource()">
+          <template x-for="d in dataSources" :key="d.key">
+            <option :value="d.key" :selected="d.key === dataSource" x-text="d.label"></option>
+          </template>
+        </select>
+      </div>
+
+      <!-- 佳明官方 Personal API（2026-10-21 开放，只读 Key） -->
+      <template x-if="dataSource === 'garmin_personal'">
         <div>
-          <div class="form-row"><label>Garmin Connect 账号</label><input x-model="garminUsername"></div>
-          <div class="form-row"><label>密码</label>
-            <div class="flex">
-              <input type="password" x-model="garminPassword" style="flex:1">
-              <button class="btn small" @click="pasteInto('garminPassword')">📋 粘贴</button>
+          <template x-if="!hasGarminApiKey">
+            <div>
+              <div class="form-row"><label>Garmin Personal API Key</label>
+                <div class="flex">
+                  <input type="password" x-model="garminApiKey" style="flex:1"
+                         placeholder="在 Garmin Connect 网页 设置 → Personal API 创建（只显示一次）">
+                  <button class="btn small" @click="pasteInto('garminApiKey')">📋 粘贴</button>
+                </div>
+              </div>
+              <div class="flex">
+                <button class="btn primary" @click="saveGarminApiKey()" :disabled="!garminApiKey">保存并测试连接</button>
+              </div>
             </div>
-          </div>
-          <div class="flex">
-            <button class="btn primary" @click="saveGarmin()" :disabled="!garminUsername || !garminPassword">保存账号</button>
-          </div>
+          </template>
+          <template x-if="hasGarminApiKey">
+            <div>
+              <p>已保存 Garmin Personal API Key（只读，存于 Windows 凭据管理器）</p>
+              <div class="flex mt8">
+                <button class="btn primary" @click="syncNow()" :disabled="syncing">
+                  <span x-text="syncing ? '同步中…' : '立即同步'"></span>
+                </button>
+                <button class="btn" @click="testGarminApi()">测试连接</button>
+                <button class="btn" @click="clearGarminApiKey()">清除 Key</button>
+              </div>
+            </div>
+          </template>
+          <p class="muted mt8">佳明新开放的官方 Personal API：只读、自助创建、可随时撤销，不需要把账号密码交给应用。在 Garmin Connect 网页「设置 → Personal API」创建 Key（有效期 30/90/180/365 天）；中国区与国际区 Key 不通用，请勾选下方对应的区域。</p>
         </div>
       </template>
-      <template x-if="hasGarminPassword">
+
+      <!-- 佳明账号密码（兼容旧方式） -->
+      <template x-if="dataSource === 'garmin_account'">
         <div>
-          <p>已配置账号：<b x-text="garminUsername"></b>
-            <span class="muted" x-show="profile.nickname">（<span x-text="profile.nickname"></span>）</span></p>
-          <div class="flex mt8">
-            <button class="btn primary" @click="syncNow()" :disabled="syncing">
-              <span x-text="syncing ? '同步中…' : '立即同步'"></span>
-            </button>
-            <button class="btn" @click="clearGarmin()">清除账号</button>
-          </div>
+          <template x-if="!hasGarminPassword">
+            <div>
+              <div class="form-row"><label>Garmin Connect 账号</label><input x-model="garminUsername"></div>
+              <div class="form-row"><label>密码</label>
+                <div class="flex">
+                  <input type="password" x-model="garminPassword" style="flex:1">
+                  <button class="btn small" @click="pasteInto('garminPassword')">📋 粘贴</button>
+                </div>
+              </div>
+              <div class="flex">
+                <button class="btn primary" @click="saveGarmin()" :disabled="!garminUsername || !garminPassword">保存账号</button>
+              </div>
+            </div>
+          </template>
+          <template x-if="hasGarminPassword">
+            <div>
+              <p>已配置账号：<b x-text="garminUsername"></b>
+                <span class="muted" x-show="profile.nickname">（<span x-text="profile.nickname"></span>）</span></p>
+              <div class="flex mt8">
+                <button class="btn primary" @click="syncNow()" :disabled="syncing">
+                  <span x-text="syncing ? '同步中…' : '立即同步'"></span>
+                </button>
+                <button class="btn" @click="clearGarmin()">清除账号</button>
+              </div>
+            </div>
+          </template>
+          <p class="muted mt8">旧方式（非官方 garminconnect 库）继续可用；若遇到登录风控或限流，建议改用上方的佳明官方 Personal API。</p>
         </div>
       </template>
+
+      <!-- 高驰 COROS 官方 MCP（OAuth 2.0 授权） -->
+      <template x-if="dataSource === 'coros'">
+        <div>
+          <template x-if="!corosConnected">
+            <div>
+              <div class="flex">
+                <button class="btn primary" @click="connectCoros()" :disabled="corosConnecting">
+                  <span x-text="corosConnecting ? '等待浏览器授权…' : '连接高驰账号（浏览器授权）'"></span>
+                </button>
+              </div>
+              <p class="muted mt8">点击后打开浏览器登录高驰账号并同意授权（官方 COROS MCP，OAuth 2.0，免申请）；授权完成后自动回到本应用。不消耗高驰账号密码。</p>
+            </div>
+          </template>
+          <template x-if="corosConnected">
+            <div>
+              <p>已连接高驰账号（官方 COROS MCP 授权，令牌保存在本机）</p>
+              <div class="flex mt8">
+                <button class="btn primary" @click="syncNow()" :disabled="syncing">
+                  <span x-text="syncing ? '同步中…' : '立即同步'"></span>
+                </button>
+                <button class="btn" @click="connectCoros()" :disabled="corosConnecting">重新授权</button>
+                <button class="btn" @click="disconnectCoros()">断开连接</button>
+              </div>
+            </div>
+          </template>
+          <p class="muted mt8">通过高驰官方 MCP 读取跑步记录（含圈/FIT 采样）、睡眠、HRV、静息心率、压力等；令牌自动刷新，断开即删除本机令牌。</p>
+        </div>
+      </template>
+
       <div class="form-row mt8">
         <label class="flex">
           <input type="checkbox" style="width:auto" x-model="garminCn" @change="saveGarminCn()">
-          <span>中国区账号（connect.garmin.cn 独立服务器）</span>
+          <span>中国区（佳明使用 connect.garmin.cn 独立服务器）</span>
         </label>
       </div>
       <div class="form-row">
         <label class="flex">
           <input type="checkbox" style="width:auto" x-model="autoSyncEnabled" @change="saveAutoSync()">
-          <span>自动同步（应用开着时每 5 分钟拉取 Garmin 新数据，成绩预测与心率对照表自动刷新）</span>
+          <span>自动同步（应用开着时每 5 分钟拉取新数据，成绩预测与心率对照表自动刷新）</span>
         </label>
       </div>
-      <p class="muted mt8">官方 Health API 暂不接受新申请，本应用通过账号凭据自动拉取数据；若同步失败可随时手动导入 FIT 文件。</p>
+      <p class="muted mt8">同步失败不影响核心功能：可随时手动导入 FIT / CSV 文件，或用截图识别补录活动。</p>
     </div>
 
     <div class="card">
@@ -361,6 +445,12 @@ export function initSettings() {
     garminUsername: '',
     garminPassword: '',
     hasGarminPassword: false,
+    garminApiKey: '',
+    hasGarminApiKey: false,
+    dataSource: 'garmin_account',
+    dataSources: [],
+    corosConnected: false,
+    corosConnecting: false,
     garminCn: true,
     autoSyncEnabled: true,
     aiProvider: 'deepseek',
@@ -368,6 +458,7 @@ export function initSettings() {
     aiKeys: {},
     aiKey: '',
     aiModel: 'deepseek-v4-pro',
+    aiCustomBaseUrl: '',
     theme: 'system',
     skinEditor: null,   // 正在编辑的皮肤草稿（null = 关闭编辑器）
     colorKeys: COLOR_KEYS,
@@ -394,12 +485,17 @@ export function initSettings() {
       this.profile = { ...this.profile, ...(data.profile || {}) };
       this.garminUsername = data.garmin_username || '';
       this.hasGarminPassword = data.has_garmin_password;
+      this.hasGarminApiKey = !!data.has_garmin_api_key;
+      this.dataSource = data.data_source || 'garmin_account';
+      this.dataSources = data.data_sources || [];
+      this.corosConnected = !!data.coros_connected;
       this.garminCn = data.garmin_cn;
       this.autoSyncEnabled = data.auto_sync_enabled;
       this.aiProvider = data.ai_provider || 'deepseek';
       this.aiProviders = data.ai_providers || [];
       this.aiKeys = data.ai_keys || {};
       this.aiModel = data.ai_model;
+      this.aiCustomBaseUrl = data.ai_custom_base_url || '';
       this.theme = data.theme;
       if (Array.isArray(data.theme_skins)) this.$store.app.skins = data.theme_skins.map(normalizeSkin);
       this.$store.app.activeSkin = data.active_skin || '';
@@ -468,6 +564,51 @@ export function initSettings() {
       this.garminUsername = '';
       this.$dispatch('toast', { text: '账号已清除' });
     },
+    async saveDataSource() {
+      const { ok, error } = await tryCall('set_setting', 'data_source', this.dataSource);
+      if (!ok) { this.$dispatch('toast', { text: '切换数据源失败: ' + error }); return; }
+      this.$dispatch('toast', { text: '已切换数据源' });
+    },
+    async saveGarminApiKey() {
+      const key = (this.garminApiKey || '').trim();
+      if (!key) { this.$dispatch('toast', { text: '请先粘贴 Personal API Key' }); return; }
+      const saved = await tryCall('save_garmin_api_key', key);
+      if (!saved.ok) { this.$dispatch('toast', { text: '保存失败: ' + saved.error }); return; }
+      this.hasGarminApiKey = true;
+      this.garminApiKey = '';
+      this.$dispatch('toast', { text: 'Key 已保存，正在测试连接…', ms: 2500 });
+      const r = await tryCall('test_garmin_personal');
+      if (!r.ok) { this.$dispatch('toast', { text: '连接测试失败: ' + r.error, ms: 6000 }); return; }
+      const nick = r.data && r.data.nickname ? `（${r.data.nickname}）` : '';
+      this.$dispatch('toast', { text: '佳明 Personal API 连接成功' + nick, ms: 4000 });
+    },
+    async testGarminApi() {
+      const r = await tryCall('test_garmin_personal');
+      if (!r.ok) { this.$dispatch('toast', { text: '连接测试失败: ' + r.error, ms: 6000 }); return; }
+      const nick = r.data && r.data.nickname ? `（${r.data.nickname}）` : '';
+      this.$dispatch('toast', { text: '连接正常' + nick, ms: 3500 });
+    },
+    async clearGarminApiKey() {
+      await tryCall('clear_garmin_api_key');
+      this.hasGarminApiKey = false;
+      this.$dispatch('toast', { text: 'Personal API Key 已清除' });
+    },
+    async connectCoros() {
+      if (this.corosConnecting) return;
+      this.corosConnecting = true;
+      this.$dispatch('toast', { text: '已打开浏览器，请登录高驰账号并同意授权…', ms: 5000 });
+      const r = await tryCall('coros_connect');
+      this.corosConnecting = false;
+      if (!r.ok) { this.$dispatch('toast', { text: '高驰连接失败: ' + r.error, ms: 7000 }); return; }
+      this.corosConnected = true;
+      this.dataSource = 'coros';
+      this.$dispatch('toast', { text: '高驰账号连接成功', ms: 4000 });
+    },
+    async disconnectCoros() {
+      await tryCall('coros_disconnect');
+      this.corosConnected = false;
+      this.$dispatch('toast', { text: '已断开高驰账号并删除本机令牌' });
+    },
     async syncNow() {
       this.syncing = true;
       const { ok, error } = await tryCall('sync_garmin');
@@ -518,7 +659,9 @@ export function initSettings() {
     },
     aiHint() { const p = this.provInfo(); return p ? p.hint : ''; },
     keyPlaceholder() {
-      return this.aiProvider === 'deepseek' ? 'sk-...（platform.deepseek.com 获取）' : 'API Key（服务商控制台获取）';
+      if (this.aiProvider === 'deepseek') return 'sk-...（platform.deepseek.com 获取）';
+      if (this.aiProvider === 'custom') return 'sk-...（你填写的自定义服务商的 API Key）';
+      return 'API Key（服务商控制台获取）';
     },
     hasAiKey() { return !!(this.aiKeys || {})[this.aiProvider]; },
     unlockAi() {
@@ -533,6 +676,18 @@ export function initSettings() {
     },
     async confirmAi() {
       const info = this.provInfo();
+      // 自定义 OpenAI 兼容服务：Base URL / 模型名也必须内部填写完整
+      if (info && info.custom_base_url) {
+        const base = (this.aiCustomBaseUrl || '').trim();
+        if (!/^https?:\/\//i.test(base)) {
+          this.$dispatch('toast', { text: '请填写自定义服务的 Base URL（以 http:// 或 https:// 开头）' });
+          return;
+        }
+        if (!(this.aiModel || '').trim()) {
+          this.$dispatch('toast', { text: '请填写自定义服务的模型名' });
+          return;
+        }
+      }
       // 需要 Key 且本地没有 → 先要求粘贴，避免 provider/model 先落库却没锁定的半提交
       if (info && info.needs_key && !this.hasAiKey() && !this.aiKey) {
         this.$dispatch('toast', { text: `「${info.label}」需要 API Key：粘贴后再次确定，或换免费/本地方案` });
@@ -540,6 +695,10 @@ export function initSettings() {
       }
       const r = await tryCall('set_setting', 'ai_provider', this.aiProvider);
       if (!r.ok) { this.$dispatch('toast', { text: '切换失败: ' + r.error }); return; }
+      if (info && info.custom_base_url) {
+        const b = await tryCall('set_setting', 'ai_custom_base_url', this.aiCustomBaseUrl.trim());
+        if (!b.ok) { this.$dispatch('toast', { text: 'Base URL 保存失败: ' + b.error }); return; }
+      }
       // 模型名不在新服务商候选列表时，落到其默认模型并保存（与后端回落逻辑一致）
       if (info && info.models && info.models.length && !info.models.includes(this.aiModel)) {
         this.aiModel = info.models[0];
@@ -558,6 +717,7 @@ export function initSettings() {
       if (s.ok && s.data) {
         this.aiProvider = s.data.ai_provider || this.aiProvider;
         if (s.data.ai_model) this.aiModel = s.data.ai_model;
+        if (s.data.ai_custom_base_url !== undefined) this.aiCustomBaseUrl = s.data.ai_custom_base_url || '';
         this.aiKeys = s.data.ai_keys || this.aiKeys;
         this.mockMode = s.data.mock_mode;
       }

@@ -74,11 +74,17 @@ class Api:
             "profile": profile,
             "garmin_username": garmin_user or "",
             "has_garmin_password": bool(garmin_pass),
+            "has_garmin_api_key": bool(settings_service.get_garmin_api_key()),
+            "data_source": settings_service.get_data_source(),
+            "data_sources": [{"key": k, "label": v}
+                             for k, v in settings_service.DATA_SOURCE_LABELS.items()],
+            "coros_connected": bool(settings_service.get_coros_tokens()),
             "has_deepseek_key": bool(settings_service.get_ai_key("deepseek")),
             "ai_provider": provider,
             "ai_providers": [{"key": k, **v} for k, v in PROVIDERS.items()],
             "ai_keys": {k: bool(settings_service.get_ai_key(k)) for k in PROVIDERS},
             "ai_model": settings_service.get_ai_model(),
+            "ai_custom_base_url": settings_service.get_ai_custom_base_url(),
             "theme": settings_service.get_theme(),
             "theme_skins": settings_service.get_theme_skins(),
             "active_skin": settings_service.get_active_skin(),
@@ -105,6 +111,51 @@ class Api:
     def clear_garmin_credentials(self):
         settings_service.clear_garmin_credentials()
         return {"cleared": True}
+
+    # ---- 佳明官方 Personal API Key（2026-10-21 开放，只读）----
+    @envelope
+    def save_garmin_api_key(self, api_key: str):
+        key = (api_key or "").strip()
+        if not key:
+            raise ValueError("Personal API Key 不能为空")
+        settings_service.set_garmin_api_key(key)
+        return {"saved": True}
+
+    @envelope
+    def clear_garmin_api_key(self):
+        settings_service.clear_garmin_api_key()
+        return {"cleared": True}
+
+    @envelope
+    def test_garmin_personal(self, api_key: str | None = None):
+        """用填写的（或已保存的）Key 换令牌并拉一次档案，验证 Key 与区域是否匹配。"""
+        from ..garmin.adapter import AdapterError
+        from ..garmin.personal_api_adapter import GarminPersonalApiAdapter
+        key = (api_key or "").strip() or (settings_service.get_garmin_api_key() or "")
+        if not key:
+            raise ValueError("请先填写 Garmin Personal API Key")
+        adapter = GarminPersonalApiAdapter(key, is_cn=settings_service.is_garmin_cn())
+        try:
+            adapter.login()
+            prof = adapter.fetch_profile()
+        except AdapterError as e:
+            raise RuntimeError(str(e)) from e
+        return {"connected": True, "nickname": prof.get("nickname") or ""}
+
+    # ---- 高驰 COROS 官方 MCP（OAuth 2.0 浏览器授权）----
+    @envelope
+    def coros_connect(self):
+        """打开浏览器走高驰 OAuth 授权（本地回环回调），成功后保存令牌。最长等待 3 分钟。"""
+        from ..garmin import coros_mcp
+        tokens = coros_mcp.authorize_interactive()
+        settings_service.set_coros_tokens(tokens)
+        settings_service.set_data_source("coros")
+        return {"connected": True}
+
+    @envelope
+    def coros_disconnect(self):
+        settings_service.clear_coros_tokens()
+        return {"disconnected": True}
 
     @envelope
     def save_ai_key(self, provider: str, api_key: str):
@@ -136,6 +187,10 @@ class Api:
             settings_service.set_ai_model(value)
         elif key == "ai_provider":
             settings_service.set_ai_provider(value)
+        elif key == "ai_custom_base_url":
+            settings_service.set_ai_custom_base_url(value)
+        elif key == "data_source":
+            settings_service.set_data_source(value)
         elif key == "theme":
             settings_service.set_theme(value)
         elif key == "theme_skins":
@@ -656,11 +711,19 @@ class Api:
         import threading
         from ..garmin import sync_service
 
-        # 前置快速失败：未配置账号时线程里的异常 UI 看不见，这里直接返回错误
+        # 前置快速失败：未配置数据源时线程里的异常 UI 看不见，这里直接返回错误
         if not settings_service.is_mock_mode():
-            username, password = settings_service.get_garmin_credentials()
-            if not username or not password:
-                raise RuntimeError("尚未保存 Garmin 账号，请先在设置页填写账号密码并点击「保存账号」")
+            source = settings_service.get_data_source()
+            if source == "garmin_personal":
+                if not settings_service.get_garmin_api_key():
+                    raise RuntimeError("尚未保存 Garmin Personal API Key，请先在设置页粘贴并保存")
+            elif source == "coros":
+                if not settings_service.get_coros_tokens():
+                    raise RuntimeError("尚未连接高驰账号，请先在设置页点击「连接高驰账号」完成授权")
+            else:
+                username, password = settings_service.get_garmin_credentials()
+                if not username or not password:
+                    raise RuntimeError("尚未保存 Garmin 账号，请先在设置页填写账号密码并点击「保存账号」")
 
         if not _SYNC_LOCK.acquire(blocking=False):
             return {"started": False, "already_running": True}
@@ -688,8 +751,8 @@ class Api:
         from ..db.repos import activity_repo
         from ..garmin import sync_service
         a = activity_repo.get_activity(activity_id)
-        if not a or a["source"] != "garmin":
-            raise RuntimeError("仅 Garmin 同步的活动支持拉取详情")
+        if not a or a["source"] not in ("garmin", "coros"):
+            raise RuntimeError("仅手表同步（Garmin / COROS）的活动支持拉取详情")
         aid = sync_service.fetch_activity_detail(a["external_id"])
         return {"activity_id": aid}
 

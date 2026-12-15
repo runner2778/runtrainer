@@ -73,6 +73,18 @@ PROVIDERS: dict[str, dict] = {
         "free_text": True,
         "hint": "安装 ollama.com 后运行 `ollama pull qwen2.5:7b`；全程本地运行无需联网与 Key。",
     },
+    "custom": {
+        "label": "自定义 OpenAI 兼容接口（自填 API）",
+        "base_url": "",  # 运行时取设置页填写的 ai_custom_base_url
+        "models": [],
+        "max_tokens": 8192,
+        "needs_key": True,
+        "free_text": True,
+        "custom_base_url": True,
+        "hint": "可接任意 OpenAI 兼容服务（通义千问 / 豆包 / Kimi / 硅基流动 / 自建网关等）："
+                "填 Base URL（如 https://api.xxx.com/v1）、模型名与自己的 API Key；"
+                "Key 只存本机 Windows 凭据管理器。",
+    },
 }
 
 DEFAULT_MODELS = {p: (info["models"][0] if info.get("models") else DEFAULT_MODEL)

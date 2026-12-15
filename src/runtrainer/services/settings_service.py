@@ -1,7 +1,9 @@
 """设置服务：敏感凭据存 Windows 凭据管理器（keyring），非敏感配置存 SQLite。"""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import secrets
 
 import keyring
@@ -14,6 +16,7 @@ log = logging.getLogger(__name__)
 KEYRING_SERVICE = "runtrainer"
 K_GARMIN_USERNAME = "garmin_username"
 K_GARMIN_PASSWORD = "garmin_password"
+K_GARMIN_API_KEY = "garmin_personal_api_key"  # 佳明官方 Personal API Key（只读）
 K_DEEPSEEK_KEY = "deepseek_api_key"     # 旧版 DeepSeek Key 位置（保留兼容）
 K_AI_KEY_PREFIX = "ai_key_"             # 新版按服务商隔离：ai_key_{provider}
 
@@ -23,11 +26,20 @@ S_THEME_SKINS = "theme_skins"  # 自定义主题皮肤列表（JSON 数组，含
 S_ACTIVE_SKIN = "active_skin"  # 当前激活皮肤：""=跟随基础 theme，内置名或自定义皮肤 id
 S_AI_MODEL = "ai_model"
 S_AI_PROVIDER = "ai_provider"
+S_AI_CUSTOM_BASE_URL = "ai_custom_base_url"  # 自定义（OpenAI 兼容）服务商 Base URL
 S_MOCK_MODE = "mock_mode"
 S_GARMIN_CN = "garmin_cn"
+S_DATA_SOURCE = "data_source"  # 运动数据源：garmin_account / garmin_personal / coros
 S_AUTO_SYNC = "auto_sync_enabled"  # 应用开着时每 5 分钟自动拉取 Garmin 数据
 S_AI_WEB_SEARCH = "ai_web_search"  # 教练知识类问题联网检索开关（智谱 search_std 约 0.01 元/次）
 S_GARMIN_USERNAME_VISIBLE = "garmin_username_visible"  # 账号名非敏感，明文存便于回显
+
+DATA_SOURCES = ("garmin_account", "garmin_personal", "coros")
+DATA_SOURCE_LABELS = {
+    "garmin_account": "佳明账号密码（兼容旧方式）",
+    "garmin_personal": "佳明官方 Personal API（只读 Key，推荐）",
+    "coros": "高驰 COROS（官方 MCP 授权）",
+}
 
 
 def _get(entry: str) -> str | None:
@@ -65,6 +77,64 @@ def clear_garmin_credentials() -> None:
     kv_repo.set_setting(S_GARMIN_USERNAME_VISIBLE, "")
     _delete(K_GARMIN_USERNAME)
     _delete(K_GARMIN_PASSWORD)
+
+
+# ---- Garmin 官方 Personal API Key（2026-10-21 开放，只读）----
+def get_garmin_api_key() -> str | None:
+    return _get(K_GARMIN_API_KEY)
+
+
+def set_garmin_api_key(api_key: str) -> None:
+    _set(K_GARMIN_API_KEY, api_key.strip())
+
+
+def clear_garmin_api_key() -> None:
+    _delete(K_GARMIN_API_KEY)
+
+
+# ---- 数据源选择 ----
+def get_data_source() -> str:
+    val = kv_repo.get_setting(S_DATA_SOURCE, "garmin_account")
+    return val if val in DATA_SOURCES else "garmin_account"
+
+
+def set_data_source(source: str) -> None:
+    if source not in DATA_SOURCES:
+        raise ValueError(f"未知数据源 {source}")
+    kv_repo.set_setting(S_DATA_SOURCE, source)
+
+
+# ---- 高驰 COROS 授权令牌（存数据目录令牌文件，与 garminconnect 令牌同级）----
+def _coros_token_path():
+    from .. import config
+    return config.DATA_DIR / "garmin_tokens" / "coros_oauth.json"
+
+
+def get_coros_tokens() -> dict | None:
+    try:
+        with open(_coros_token_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) and data.get("access_token") else None
+    except (OSError, ValueError):
+        return None
+
+
+def set_coros_tokens(tokens: dict) -> None:
+    path = _coros_token_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(tokens, f, ensure_ascii=False)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def clear_coros_tokens() -> None:
+    try:
+        _coros_token_path().unlink()
+    except OSError:
+        pass
 
 
 # ---- AI 服务商 Key（DeepSeek 兼容旧键位，其余按服务商隔离）----
@@ -129,6 +199,14 @@ def get_ai_model() -> str:
 
 def set_ai_model(model: str) -> None:
     kv_repo.set_setting(S_AI_MODEL, model)
+
+
+def get_ai_custom_base_url() -> str:
+    return (kv_repo.get_setting(S_AI_CUSTOM_BASE_URL, "") or "").strip()
+
+
+def set_ai_custom_base_url(url: str) -> None:
+    kv_repo.set_setting(S_AI_CUSTOM_BASE_URL, (url or "").strip())
 
 
 def get_theme() -> str:
