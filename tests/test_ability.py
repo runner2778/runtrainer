@@ -449,24 +449,18 @@ def test_quality_execution_counts_quality_kinds_in_window():
     assert ab.quality_execution([_plan_w(3, "I")]) is None
 
 
-def test_plan_execution_poor_compliance_lowers_estimate():
-    """完成情况参与预估：质量课完成率 1/4 → 估计下调 0.7 VDOT + 证据入列。"""
-    est = ab.compute_ability([], 50.0,
-                             plan_exec={"done": 1, "total": 4, "ratio": 0.25})
-    # (0.25 − 0.7) × 1.6 = −0.72 → round(−0.72, 1) 后 49.3
-    assert est["vdot"] == round(50.0 + (0.25 - 0.7) * ab.QUALITY_K, 1)
-    ev = next(e for e in est["evidence"] if e["source"] == "plan_execution")
+def test_plan_execution_is_reference_only_not_penalty():
+    """成绩预估体系 v2（参考 Garmin/COROS）：课表完成度只作训练执行度参考，
+    不直接扣减/加成当前成绩能力——缺课不等于体能下降。"""
+    poor = ab.compute_ability([], 50.0,
+                              plan_exec={"done": 1, "total": 4, "ratio": 0.25})
+    full = ab.compute_ability([], 50.0,
+                              plan_exec={"done": 5, "total": 5, "ratio": 1.0})
+    assert poor["vdot"] == 50.0 and full["vdot"] == 50.0
+    ev = next(e for e in poor["evidence"] if e["source"] == "plan_execution")
     assert "1/4" in ev["detail"] and "25%" in ev["detail"]
-    assert ev["vdot"] == est["vdot"]
-
-
-def test_plan_execution_full_compliance_boosts_slightly():
-    """质量课全部完成 → 小幅上调（0.7×1.6=1.12 超出封顶，按封顶 +0.6）。"""
-    est = ab.compute_ability([], 50.0,
-                             plan_exec={"done": 5, "total": 5, "ratio": 1.0})
-    # 1.0 → 未超上限前 (1−0.7)×1.6=0.48 ≤0.6 不触发钳制
-    assert est["vdot"] == round(50.0 + (1.0 - 0.7) * ab.QUALITY_K, 1)
-    assert any(e["source"] == "plan_execution" for e in est["evidence"])
+    assert "不扣减" in ev["detail"]
+    assert any(e["source"] == "plan_execution" for e in full["evidence"])
 
 
 def test_training_components_dominate_without_race():

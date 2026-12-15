@@ -199,14 +199,18 @@ def test_wizard_context_has_phase_suggestion():
 # ---- 一键评估（最近三周 + 间歇/速度能力占大头，结果落库） ----
 
 
-def test_quick_assessment_persists_three_week_window():
+def test_quick_assessment_unified_with_evidence_pipeline():
+    """一键评估统一到证据管线口径（不再用会与长期口径分裂的旧 21 天加权）。"""
     _seed_race(10, 5000, 22 * 60)
     a = plan_service.quick_assessment()
     assert a["mode"] == "quick"
-    assert a["window_days"] == 21          # 三周，而非默认 180 天
+    assert a["window_days"] == 180         # 与长期口径同源同窗口
     assert a["assessed_at"]
     assert a["acts_n"] == 1
     assert a["vdot"] is not None and a["predictions"]
+    # 与长期口径一致（一键只是冻结快照，不会凭空换一套数字）
+    main = plan_service.ability_assessment()
+    assert a["vdot"] == main["vdot"]
     # 落库：可展示切片存进 app_state
     from runtrainer.db.repos import kv_repo
     from runtrainer.utils import jsonutil

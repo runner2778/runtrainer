@@ -217,17 +217,19 @@ def test_ability_30d_insufficient_data(monkeypatch):
 
 
 def test_ability_card_switches_to_quick_after_assessment():
-    """点过一键评估后，卡片显示那次最近三周的结果（mode=quick/窗口 21 天）；
-    没点过则仍是 180 天长期口径（用户不该凭空看到另一套数字）。"""
+    """点过一键评估后，卡片显示那次评估快照（mode=quick，与长期口径同源同窗口 180 天）；
+    没点过则仍是 180 天长期口径——两套口径不再出现分裂数字。"""
     from runtrainer.db.repos import profile_repo
     profile_repo.upsert_profile({"vo2max": 50.0, "max_hr": 185})
-    assert dashboard_service.get_dashboard()["ability_30d"]["mode"] == "long"
-    assert dashboard_service.get_dashboard()["ability_30d"]["window_days"] == 180
+    long_ab = dashboard_service.get_dashboard()["ability_30d"]
+    assert long_ab["mode"] == "long"
+    assert long_ab["window_days"] == 180
 
     plan_service.quick_assessment()
     ab = dashboard_service.get_dashboard()["ability_30d"]
     assert ab["mode"] == "quick"
-    assert ab["window_days"] == 21
+    assert ab["window_days"] == 180
+    assert ab["vdot"] == long_ab["vdot"]
     assert ab["assessed_at"]
     assert ab["vdot"] is not None
 

@@ -207,7 +207,7 @@ def _ability_30d(profile: dict, today: date, plan_vdot=None) -> dict:
         "assessed_at": a.get("assessed_at"),
         "plan_vdot": plan_vdot,  # 对照用：课表训练按目标页定的 VDOT 配速
         **{k: a.get(k) for k in ("vdot", "predictions", "zones", "evidence",
-                                 "max_hr", "as_of")},
+                                 "max_hr", "as_of", "dimensions")},
         "prediction_bands": prediction_bands,
         "personal_races": a.get("personal_races"),
         "year_bests": a.get("year_bests") or [],

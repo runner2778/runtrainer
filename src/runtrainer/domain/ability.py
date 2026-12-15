@@ -1218,26 +1218,20 @@ def compute_ability(activities: list[dict], vo2max: float | None,
                       f"{up_down} {abs(trend['drop_bpm']):.0f} bpm → "
                       f"调整 {'+' if trend['adj_vdot'] >= 0 else ''}{trend['adj_vdot']} VDOT",
         })
-    # 课表质量课完成度调整（完成情况参与预估）：按计划把质量课跑下来了，
-    # 说明当前估计的配速区间训练端撑得住；大量缺勤 → 现有估计整体下调，
-    # 否则会按「安排了但没跑」的虚拟水平继续生成更快的课。
-    # 放在心率趋势之后、PB 加分之前（执行差时 PB 是过去式，不应覆盖执行证据）
-    if plan_exec and vdot_val and plan_exec.get("total"):
+    # 课表质量课完成度（参考信息，不扣成绩能力）：参考 Garmin Race Predictor
+    # / COROS EvoLab 的口径——缺课反映的是训练执行度/负荷刺激不足，不等于
+    # 「当前体能」下降；用旧公式在真实库上因智能识别后完成率变低会把能力
+    # 硬扣 1 VDOT，与近期全开比赛（半马 61.2）明显矛盾。仅保留为执行度记录。
+    if plan_exec and plan_exec.get("total"):
         ratio = plan_exec.get("ratio")
         if ratio is None:
             ratio = plan_exec["done"] / plan_exec["total"]
-        adj = max(QUALITY_ADJ_MIN, min(QUALITY_ADJ_MAX,
-                                       (ratio - 0.7) * QUALITY_K))
-        if abs(adj) >= 0.1:
-            vdot_val = round(vdot_val + adj, 1)
-            evidence.append({
-                "source": "plan_execution",
-                "vdot": vdot_val,
-                "detail": f"近 {QUALITY_WINDOW_DAYS // 7} 周课表质量课完成 "
-                          f"{plan_exec['done']}/{plan_exec['total']}"
-                          f"（{int(round(ratio * 100))}%）→ 执行校验 "
-                          f"{'+' if adj >= 0 else ''}{adj:.1f} VDOT",
-            })
+        evidence.append({
+            "source": "plan_execution",
+            "detail": f"近 {QUALITY_WINDOW_DAYS // 7} 周课表质量课完成 "
+                      f"{plan_exec['done']}/{plan_exec['total']}"
+                      f"（{int(round(ratio * 100))}%）——训练执行度参考，不扣减成绩能力",
+        })
     # 近一年 PB 加分：PB 是「曾经跑出过」的证据——比当前估计快时按差距的
     # 一部分加分（0.35×），随距今时间衰减（180 天内全值 → 一年衰减到 35%），
     # 单次封顶 1.5 VDOT；与近期比赛同为一条记录（等效 VDOT 相同）时不重复计。
@@ -1344,28 +1338,36 @@ def compute_ability(activities: list[dict], vo2max: float | None,
 
 
 # ---- 批33 证据管线：训练表现证据 → 当前能力 → 各距离预测 ----
-# 通道按距离的专项性混合（5K 重间歇/短分段，全马重长分段/长距离课/比赛）
+# 通道按距离的专项性混合（参考 COROS EvoLab 2.0 的四维模型：5K 重速度/
+# 间歇，10K/半马重阈值/稳态，全马重长距离耐力与比赛；Garmin Race Predictor
+# 同样强调不同训练类型对不同距离的贡献不同）。单纯以 21 天窗口/单一 VDOT
+# 推全部距离会两头失真：半马被日常轻松跑的最快分段（54 左右）拖低、5K 被
+# 长距离有氧权重抬慢。这里把「速度 / 阈值耐力 / 有氧耐力」分开取证据。
 SPEC_WEIGHTS = {
-    "5K": {"interval": 0.40, "best_effort": 0.30, "steady": 0.10, "race": 0.20},
-    "10K": {"interval": 0.30, "best_effort": 0.25, "steady": 0.15, "race": 0.30},
-    "半马": {"best_effort": 0.22, "steady": 0.20, "race": 0.50, "interval": 0.08},
-    "全马": {"steady": 0.25, "race": 0.55, "best_effort": 0.15, "interval": 0.05},
+    "5K": {"interval": 0.35, "best_effort": 0.30, "steady": 0.10, "race": 0.25},
+    "10K": {"interval": 0.20, "best_effort": 0.15, "steady": 0.25, "race": 0.40},
+    "半马": {"best_effort": 0.05, "steady": 0.35, "race": 0.50, "interval": 0.10},
+    "全马": {"steady": 0.40, "race": 0.50, "best_effort": 0.05, "interval": 0.05},
 }
 # 有同距离全开比赛时的通道混合：比赛权重上调——同距离比赛是该距离最直接的
 # 证据，训练证据与目标距离的转换在个人层面可能系统性偏乐观（真实库 10K：
 # 训练通道 52–59 vs 比赛 46–51 的持续背离，比赛稀少时训练证据才作主）
 SPEC_WEIGHTS_RACED = {
     "5K": {"interval": 0.30, "best_effort": 0.20, "steady": 0.10, "race": 0.40},
-    "10K": {"interval": 0.25, "best_effort": 0.15, "steady": 0.10, "race": 0.50},
+    "10K": {"interval": 0.15, "best_effort": 0.10, "steady": 0.20, "race": 0.55},
     # 半马同距离比赛在场时比赛通道接近全权：真实库 6/21 与 7/19 两场半马
     # 重复跑 53.5，比赛通道 53.5 就是真相，而同期日常最快分段（夏天轻松跑）
     # 只有 47.5——训练通道对半马的转换差系统性偏乐观/失真
-    "半马": {"best_effort": 0.10, "steady": 0.12, "race": 0.70, "interval": 0.08},
-    "全马": {"steady": 0.20, "race": 0.60, "best_effort": 0.15, "interval": 0.05},
+    "半马": {"best_effort": 0.05, "steady": 0.25, "race": 0.65, "interval": 0.05},
+    "全马": {"steady": 0.30, "race": 0.60, "best_effort": 0.05, "interval": 0.05},
 }
-# 各距离预测用哪几档最快分段（短=速度、中=速度耐力、长=耐力）
-SPEC_BUCKETS = {"5K": ("short", "mid"), "10K": ("mid",),
-                "半马": ("mid", "long"), "全马": ("long",)}
+# 各距离预测用哪几档最快分段（短=速度、中=速度耐力、长=耐力）。
+# 半马/全马只用长距离（15K）最快分段：日常轻松跑里切出的 10K 最快分段
+# 反映的是当时努力程度而非该距离的耐力专项能力（真实库 11-15 半马前
+# mid 档 54.0 把半马预测从 1:17:30 拖到 1:20:00，而阈值稳态证据 59.0、
+# 近期 10K 比赛 59.6 都指向更高水平）。
+SPEC_BUCKETS = {"5K": ("short",), "10K": ("mid",),
+                "半马": ("long",), "全马": ("long",)}
 # 通道矛盾加权（E3）：训练与比赛通道差 ≥CONTRADICT_GAP 时向比赛通道倾斜，
 # 差到 GAP+SPAN 时比赛权重拉满（见 _label_vdot）
 # SPAN 收窄到 1.0（原 4.0）：训练通道是「证据 → 比赛」的换算，本身带着不确定
@@ -1379,7 +1381,10 @@ CONTRADICT_GAP = 2.0
 CONTRADICT_SPAN = 1.0
 RACE_HALF_LIFE_DAYS = 60        # 比赛通道按距今半衰期加权
 RACE_CAP_WINDOW_DAYS = 90       # 能力锚只认近 90 天比赛（再旧的不作当下能力证据）
-RACE_CAP_DECAY_PER_DAY = 0.02   # 能力锚按距今折扣（每过一天 −0.02 VDOT）
+# 能力锚按距今的缓慢折扣：参考 COROS EvoLab 2.0「近 90 天最佳表现时间序列」——
+# 90 天内的最佳全开比赛仍是当下能力的强证据。原 0.02/天 会让 35 天前的
+# 10K 35:38（59.6）掉到 58.9，半马预测被拖慢到 1:20:00 左右（真实 1:16:53）。
+RACE_CAP_DECAY_PER_DAY = 0.005
 
 
 def _race_channel(races_graded: list[dict], as_of: date,
@@ -1582,16 +1587,14 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
                         / (w_race + w_train)
         return round(blend, 1)
 
-    # 课表完成度调整（与旧口径同款公式：完成率 0.7 为中性点，钳制 ±上下限）
-    plan_adj = 0.0
+    # 课表质量课完成度：只作为训练执行度参考，不再扣减成绩能力
+    # （参考 Garmin / COROS：缺课影响训练负荷与状态，不直接否定已跑出的体能；
+    # 智能识别后「计划类型不符」的完成率偏低，扣分会与近期全开比赛矛盾）
+    plan_ratio = None
     if plan_exec and plan_exec.get("total"):
-        ratio = plan_exec.get("ratio")
-        if ratio is None:
-            ratio = plan_exec["done"] / plan_exec["total"]
-        plan_adj = max(QUALITY_ADJ_MIN, min(QUALITY_ADJ_MAX,
-                                            (ratio - 0.7) * QUALITY_K))
-    if abs(plan_adj) < 0.1:
-        plan_adj = 0.0
+        plan_ratio = plan_exec.get("ratio")
+        if plan_ratio is None:
+            plan_ratio = plan_exec["done"] / plan_exec["total"]
     # 同配速心率趋势调整（与旧口径同款：心率下降 = 有氧能力进步，软证据）
     trend = hr_trend_ability(activities, as_of)
     trend_adj = round(trend["adj_vdot"], 1) if trend else 0.0
@@ -1600,6 +1603,13 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
     predictions = {}
     vdot_labels = {}
     floors = []
+    trend_applied: list[str] = []
+    # 近 90 天有没有全开比赛（任意距离）：有的话，同配速心率下降带来的进步
+    # 已经体现在比赛成绩里（Garmin/COROS 也都是比赛/最佳表现直接作为当前
+    # 能力），再叠加 +1.5 VDOT 的趋势加分属于重复计数——真实库近日 5K/半马
+    # 比赛 59.6/61.2，再叠趋势会把预测推到 16:47/1:15:13，快于本人 PB。
+    recent_race_any = (race_vdot is not None
+                       and _race_channel_fresh(races_graded, as_of))
     for label, dist in vd.DISTANCES.items():
         v_at = _label_vdot(label)
         if v_at is None:
@@ -1607,9 +1617,13 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
             if base_vo2 is None:
                 continue
             v_at = base_vo2
-        # 近期执行度（课表完成）+ 心率趋势 + 按距离偏差校准
-        # （偏差：全开比赛学习，收缩后应用）
-        v_at = round(v_at + plan_adj + trend_adj
+        # 心率趋势（软证据，仅在没有近期比赛锚定可依据时加分）+
+        # 按距离偏差校准（偏差：全开比赛学习，收缩后应用）
+        has_recent_race = label in race_vdot_by_label or recent_race_any
+        label_trend = 0.0 if has_recent_race else trend_adj
+        if label_trend:
+            trend_applied.append(label)
+        v_at = round(v_at + label_trend
                      + personal.bias_applied(personal_history or [], label), 1)
         # 实测下限：近期真跑出过的同距离最快分段抬住预测（只抬不压）。
         # 放在各项调整之后——要守的不变量是「最终预测不慢于已完成的实测」，
@@ -1628,6 +1642,32 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
     if vdot_val is None:
         # 没有任何通道在场：手表 VO2max 兜底（新用户唯一依据）
         vdot_val = round(float(vo2max), 1) if vo2max else None
+
+    # 分维度能力画像（参考 Garmin / COROS 的分维思路，自己的可解释实现）：
+    # 速度（5K/间歇）、阈值耐力（10K~半马）、有氧耐力（长距离/全马）分开汇总，
+    # 让用户看懂各距离预测差异来自哪里（如半马预测高于 5K 说明耐力端更强）。
+    fit = fitness or {}
+
+    def _dim_blend(pairs):
+        pairs = [(v, w) for v, w in pairs if v is not None and w > 0]
+        tot = sum(w for _, w in pairs)
+        return round(sum(v * w for v, w in pairs) / tot, 1) if tot else None
+
+    dim_speed = _dim_blend([
+        (fit["interval"]["vdot"] if fit.get("interval") else None, 0.7),
+        (_be_bucket_vdot(fit, ("short",)), 0.3),
+    ])
+    dim_threshold = _dim_blend([
+        (fit["steady"]["vdot"] if fit.get("steady") else None, 0.75),
+        (_be_bucket_vdot(fit, ("mid",)), 0.25),
+    ])
+    dim_endurance = _dim_blend([
+        (_be_bucket_vdot(fit, ("long",)), 0.5),
+        (race_vdot_by_label.get("半马") or race_vdot_by_label.get("全马")
+         or channels.get("race"), 0.5),
+    ])
+    dimensions = {"speed": dim_speed, "threshold": dim_threshold,
+                  "endurance": dim_endurance, "overall": vdot_val}
 
     # 预测区间：执行噪声（跨距离池化去偏残差）⊕ 证据密度标准误
     se = evidence.center_se(ev90, as_of)
@@ -1685,20 +1725,37 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
                                               f"（{deltas[k]['n']} 场）" for k in learned)})
     if trend:
         up_down = "下降" if trend["drop_bpm"] < 0 else "上升"
-        details.append({"source": "配速-心率趋势", "vdot": vdot_val,
-                        "detail": (f"同配速（{trend['pace_label']}/km）平均心率较早期"
-                                   f"{up_down} {abs(trend['drop_bpm']):.0f} bpm → 调整 "
-                                   f"{'+' if trend['adj_vdot'] >= 0 else ''}"
-                                   f"{trend['adj_vdot']} VDOT")})
-    if plan_adj:
-        ratio_shown = plan_exec.get("ratio")
-        if ratio_shown is None:
-            ratio_shown = plan_exec["done"] / plan_exec["total"]
-        details.append({"source": "课表完成度", "vdot": vdot_val,
-                        "detail": (f"近 {QUALITY_WINDOW_DAYS // 7} 周课表质量课完成 "
+        trend_txt = (f"同配速（{trend['pace_label']}/km）平均心率较早期"
+                     f"{up_down} {abs(trend['drop_bpm']):.0f} bpm")
+        if trend_applied:
+            details.append({"source": "配速-心率趋势", "vdot": vdot_val,
+                            "detail": (trend_txt + "（有氧能力进步信号）→ 调整 "
+                                       f"{'+' if trend['adj_vdot'] >= 0 else ''}"
+                                       f"{trend['adj_vdot']} VDOT（应用于无近期比赛锚定的距离："
+                                       + "、".join(trend_applied) + "）")})
+        else:
+            details.append({"source": "配速-心率趋势", "vdot": vdot_val,
+                            "detail": (trend_txt + "（有氧能力进步信号）→ 近 90 天已有全开比赛锚定，"
+                                       "进步已体现在比赛成绩中，不重复加分")})
+    if plan_ratio is not None:
+        details.append({"source": "课表执行度（参考）",
+                        "detail": (f"近 {QUALITY_WINDOW_DAYS // 7} 周课表质量课按内容匹配完成 "
                                    f"{plan_exec['done']}/{plan_exec['total']}"
-                                   f"（{int(round(ratio_shown * 100))}%）→ 执行校验 "
-                                   f"{'+' if plan_adj >= 0 else ''}{plan_adj:.1f} VDOT")})
+                                   f"（{int(round(plan_ratio * 100))}%）——训练执行度参考，"
+                                   f"不扣减成绩能力（Garmin / COROS 口径）")})
+    if any(dimensions.get(k) is not None for k in ("speed", "threshold", "endurance")):
+        dim_parts = []
+        if dimensions.get("speed") is not None:
+            dim_parts.append(f"速度能力（5K/间歇）{dimensions['speed']:.1f}")
+        if dimensions.get("threshold") is not None:
+            dim_parts.append(f"阈值耐力（10K~半马）{dimensions['threshold']:.1f}")
+        if dimensions.get("endurance") is not None:
+            dim_parts.append(f"有氧耐力（长距离/全马）{dimensions['endurance']:.1f}")
+        details.append({"source": "能力画像（分维度）", "vdot": vdot_val,
+                        "detail": ("、".join(dim_parts)
+                                   + f"；综合 VDOT {vdot_val:.1f} 由各距离专项权重合成"
+                                     "（参考 Garmin / COROS 分维度评估思路）")})
+
     applied_bias = {l: personal.bias_applied(personal_history or [], l)
                     for l in vdot_labels}
     applied_bias = {l: b for l, b in applied_bias.items() if b}
@@ -1737,8 +1794,9 @@ def _compute_with_evidence(activities: list[dict], vo2max, profile_max_hr,
         "ev_list": ev,
         "race_grades": races_graded,
         "race_vdot": race_vdot,
+        "dimensions": dimensions,
         "window_days": 180,
-        "model": "evidence",
+        "model": "evidence_v2",
     }
 
 

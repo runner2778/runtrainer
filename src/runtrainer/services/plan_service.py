@@ -152,7 +152,8 @@ def ability_assessment(today: date | None = None, window_days: int | None = None
                                      personal_history=history_new,
                                      samples_fn=samples_fn)
     return {**{k: est.get(k) for k in
-               ("vdot", "predictions", "zones", "evidence", "max_hr", "as_of")},
+               ("vdot", "predictions", "zones", "evidence", "max_hr", "as_of",
+                "dimensions")},
             "prediction_intervals": est.get("prediction_intervals"),
             "personal_races": est.get("personal_races"),
             "window_days": window,
@@ -294,19 +295,22 @@ QUICK_KEY = "quick_assessment"
 QUICK_IV_VER = 2   # 预测区间口径版本（批33 去偏残差 + 证据密度）；旧缓存作废重估
 
 
-def quick_assessment(today: date | None = None) -> dict:
-    """一键评估：按最近三周训练重估成绩（间歇/速度能力占大头）并落库。
+QUICK_IV_VER = 3   # 口径版本：统一到证据管线（v2：分维度/比赛最佳表现）；旧缓存作废重估
 
-    与 ability_assessment 同一条链路，只收窄窗口、换权重档案（见
-    ability.QUICK_WEIGHTS）。结果存 app_state，此后仪表盘卡片就显示这次评估，
-    直到有新活动进库（含比赛）自动重估，或用户再点一次。
+
+def quick_assessment(today: date | None = None) -> dict:
+    """一键评估（统一口径）：对当前数据重新跑一次能力预估并落库为快照。
+
+    此前这里是独立的「近 21 天 + 间歇占大头」旧加权口径，会出现近三周没跑
+    间歇时估出 55.9、而同期证据管线/近期半马比赛（61.2）给 60.0 的分裂，
+    并且这个偏低的数字还会被课表配速同步采用。现在改为与长期口径完全同源
+    的证据管线（参考 Garmin/COROS 的 90 天最佳表现 + 分距离专项证据），
+    只是把结果冻结为一次快照；有新活动进库自动重估。
     """
     from ..db.repos import kv_repo
-    from ..domain import ability as ab
     from ..utils import jsonutil
     today = today or dates.today()
-    a = ability_assessment(today, window_days=ab.QUICK_WINDOW_DAYS,
-                           weight_profile=ab.QUICK_WEIGHTS)
+    a = ability_assessment(today)
     payload = {
         "mode": "quick",
         "window_days": a.get("window_days"),
@@ -320,7 +324,7 @@ def quick_assessment(today: date | None = None) -> dict:
         "consistency": a.get("consistency"),
         **{k: a.get(k) for k in ("vdot", "predictions", "zones", "evidence",
                                  "max_hr", "as_of", "prediction_intervals",
-                                 "personal_races")},
+                                 "personal_races", "dimensions")},
     }
     kv_repo.set_app_state(QUICK_KEY, jsonutil.dumps(payload))
     return payload
@@ -370,7 +374,7 @@ def vdot_table_context(vdot: float | None = None) -> dict:
     plan_vdot = float(plan["vdot"]) if plan.get("vdot") else None
     cached = quick_assessment_cached() or {}
     est_vdot = float(cached["vdot"]) if cached.get("vdot") else None
-    est_label = (f"当前预估（近 {cached.get('window_days', 21)} 天一键评估）"
+    est_label = (f"当前预估（一键评估 · 证据窗口 {cached.get('window_days', 180)} 天）"
                  if est_vdot else None)
     if not est_vdot and not vdot:
         live = ability_assessment().get("vdot")
