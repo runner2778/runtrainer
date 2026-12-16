@@ -28,8 +28,11 @@ log = logging.getLogger(__name__)
 CACHE_PREFIX = "coach:"
 LATEST_SUFFIX = ":latest"
 ADJUSTED_STATUS = {"rest": "skipped", "skip": "skipped"}
-# 速度优化：聊天回复限 2048 tokens（回复要求 200–400 字 + 少量 JSON 已足够；原 8192 允许模型长篇拖慢）
-CHAT_MAX_TOKENS = 2048
+# 速度优化：聊天回复限 4096 tokens（原 8192 → 4096）。
+# 注意：deepseek-flash 会消耗隐藏 reasoning tokens（实测一次 ~1500），2048 会把
+# 最终 JSON 截断在字符串中间导致「无法解析为 JSON」——4096 留足 推理+正文 余量；
+# 真被截断时 DeepSeekClient 还会自动加倍上限重试一次。
+CHAT_MAX_TOKENS = 4096
 
 
 def _limit_client_tokens(client, limit: int):

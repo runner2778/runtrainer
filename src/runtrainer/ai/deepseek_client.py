@@ -49,7 +49,9 @@ PROVIDERS: dict[str, dict] = {
         # deepseek-v4-pro 推理更强但单条常 15–100 秒，仍可在设置页手动切换。
         # deepseek-v4-flash 已于 2026-09-10 下线（旧名仅被 API 重定向到 flash）。
         "models": ["deepseek-flash", "deepseek-v4-pro"],
-        "max_tokens": 4096,
+        # 8192 是各模型输出上限：deepseek-flash 含隐藏 reasoning tokens（实测 ~1500），
+        # 上限过小会把最终 JSON 截断；聊天调用在 coach_service 里另压到 4096。
+        "max_tokens": 8192,
         "needs_key": True,
         "hint": "Key 在 platform.deepseek.com 注册后获取，按 token 计费。默认 deepseek-flash 回复快；需要更强推理可在模型里切换 v4-pro（较慢）。",
     },
@@ -59,7 +61,7 @@ PROVIDERS: dict[str, dict] = {
         # models[0] 为默认快档：4.7-flash 显式关闭思考后秒级返回（教练聊天首选）；
         # 5.3-flash 始终思考、单条回复明显更慢，仅当用户在意「更聪明」时手动切换
         "models": ["glm-4.7-flash", "glm-5.3-flash"],
-        "max_tokens": 4096,
+        "max_tokens": 8192,
         "needs_key": True,
         "extra_body_by_model": {"glm-4.7-flash": {"thinking": {"type": "disabled"}}},
         "hint": "在 open.bigmodel.cn 注册即送 Key。glm-4.7-flash：关思考、回复快（默认）；glm-5.3-flash：思考常开、回复更聪明但明显更慢。",
@@ -77,7 +79,7 @@ PROVIDERS: dict[str, dict] = {
         "label": "自定义 OpenAI 兼容接口（自填 API）",
         "base_url": "",  # 运行时取设置页填写的 ai_custom_base_url
         "models": [],
-        "max_tokens": 4096,
+        "max_tokens": 8192,
         "needs_key": True,
         "free_text": True,
         "custom_base_url": True,
@@ -154,13 +156,23 @@ class DeepSeekClient:
         if self.extra_body:
             kwargs["extra_body"] = self.extra_body
         last: Exception | None = None
-        for attempt in range(2):  # 偶发截断/围栏：同参重试一次再放弃
+        for attempt in range(2):  # 偶发截断/围栏：重试一次再放弃
             resp = _create_with_retry(self._client, kwargs)
-            text = _clean_json_text(resp.choices[0].message.content or "")
+            choice = resp.choices[0] if getattr(resp, "choices", None) else None
+            text = _clean_json_text((choice.message.content if choice is not None else "") or "")
             try:
                 obj = json.loads(text)
             except json.JSONDecodeError as e:
                 last = e
+                # 输出被 max_tokens 截断（finish_reason=length）：同参重试只会再截断，
+                # 自动把上限加倍（封顶 8192）再试一次（deepseek-flash 的隐藏 reasoning
+                # tokens 也计入 max_tokens，上限过小会切在 JSON 字符串中间）。
+                if choice is not None and getattr(choice, "finish_reason", None) == "length":
+                    mt = int(kwargs.get("max_tokens") or 0)
+                    if 0 < mt < 8192:
+                        kwargs = {**kwargs, "max_tokens": min(8192, mt * 2)}
+                        log.warning("AI 输出被 max_tokens 截断（finish_reason=length），"
+                                    "上限 %d → %d 后重试", mt, kwargs["max_tokens"])
                 log.warning("AI 返回非法 JSON（第 %d 次）：%s…", attempt + 1, text[:120])
                 continue
             if isinstance(obj, dict):
