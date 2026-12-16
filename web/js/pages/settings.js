@@ -645,8 +645,9 @@ export function initSettings() {
     modelOptions() { const p = this.provInfo(); return (p && p.models) || []; },
     modelLabel(m) {
       const d = {
-        'deepseek-v4-pro': 'deepseek-v4-pro（推理更强，推荐）',
-        'deepseek-v4-flash': 'deepseek-v4-flash（便宜快速）',
+        'deepseek-flash': 'deepseek-flash（快档 · 回复快，默认推荐）',
+        'deepseek-v4-pro': 'deepseek-v4-pro（推理更强，较慢）',
+        'deepseek-v4-flash': 'deepseek-v4-flash（便宜快速，已下线）',
         'glm-4.7-flash': 'glm-4.7-flash（免费 · 已关思考，回复快，默认）',
         'glm-5.3-flash': 'glm-5.3-flash（免费 · 思考常开，更聪明但明显更慢）',
       };

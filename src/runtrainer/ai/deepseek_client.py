@@ -27,7 +27,7 @@ TRANSIENT_ERRORS = (APIConnectionError, APITimeoutError, RateLimitError, Interna
 RETRY_BACKOFF_S = (1.5, 4.0)
 
 BASE_URL = "https://api.deepseek.com"
-DEFAULT_MODEL = "deepseek-v4-pro"
+DEFAULT_MODEL = "deepseek-flash"   # 默认快档（聊天/建议优先速度；v4-pro 可选）
 FALLBACK_MODEL = "deepseek-flash"
 MAX_TOKENS = 4096
 TEMPERATURE = 0.3
@@ -45,13 +45,13 @@ PROVIDERS: dict[str, dict] = {
     "deepseek": {
         "label": "DeepSeek（按量付费）",
         "base_url": BASE_URL,
-        # deepseek-flash 是现役快档（2026-09-10 起即 V4.1 Flash，2026-10-17 更新到
-        # V4.1-Flash-1017，带视觉）；deepseek-v4-flash 已于 2026-09-10 下线，
-        # 旧名仅被 API 重定向到同一模型，故不再作为可选模型。
-        "models": ["deepseek-v4-pro", "deepseek-flash"],
-        "max_tokens": 8192,
+        # 速度优先：默认快档 deepseek-flash（现役 V4.1 Flash，带视觉），
+        # deepseek-v4-pro 推理更强但单条常 15–100 秒，仍可在设置页手动切换。
+        # deepseek-v4-flash 已于 2026-09-10 下线（旧名仅被 API 重定向到 flash）。
+        "models": ["deepseek-flash", "deepseek-v4-pro"],
+        "max_tokens": 4096,
         "needs_key": True,
-        "hint": "Key 在 platform.deepseek.com 注册后获取，按 token 计费。",
+        "hint": "Key 在 platform.deepseek.com 注册后获取，按 token 计费。默认 deepseek-flash 回复快；需要更强推理可在模型里切换 v4-pro（较慢）。",
     },
     "zhipu": {
         "label": "智谱 GLM（免费）",
@@ -59,7 +59,7 @@ PROVIDERS: dict[str, dict] = {
         # models[0] 为默认快档：4.7-flash 显式关闭思考后秒级返回（教练聊天首选）；
         # 5.3-flash 始终思考、单条回复明显更慢，仅当用户在意「更聪明」时手动切换
         "models": ["glm-4.7-flash", "glm-5.3-flash"],
-        "max_tokens": 8192,
+        "max_tokens": 4096,
         "needs_key": True,
         "extra_body_by_model": {"glm-4.7-flash": {"thinking": {"type": "disabled"}}},
         "hint": "在 open.bigmodel.cn 注册即送 Key。glm-4.7-flash：关思考、回复快（默认）；glm-5.3-flash：思考常开、回复更聪明但明显更慢。",
@@ -77,7 +77,7 @@ PROVIDERS: dict[str, dict] = {
         "label": "自定义 OpenAI 兼容接口（自填 API）",
         "base_url": "",  # 运行时取设置页填写的 ai_custom_base_url
         "models": [],
-        "max_tokens": 8192,
+        "max_tokens": 4096,
         "needs_key": True,
         "free_text": True,
         "custom_base_url": True,

@@ -193,7 +193,8 @@ _LEGACY_MODEL_NAMES = {
 
 
 def get_ai_model() -> str:
-    model = kv_repo.get_setting(S_AI_MODEL, "deepseek-v4-pro")
+    # 速度优先：新用户默认快档 deepseek-flash；历史存量设置保持原值，可在设置页切回 v4-pro
+    model = kv_repo.get_setting(S_AI_MODEL, "deepseek-flash")
     return _LEGACY_MODEL_NAMES.get(model, model)
 
 

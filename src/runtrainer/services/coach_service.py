@@ -28,6 +28,34 @@ log = logging.getLogger(__name__)
 CACHE_PREFIX = "coach:"
 LATEST_SUFFIX = ":latest"
 ADJUSTED_STATUS = {"rest": "skipped", "skip": "skipped"}
+# 速度优化：聊天回复限 2048 tokens（回复要求 200–400 字 + 少量 JSON 已足够；原 8192 允许模型长篇拖慢）
+CHAT_MAX_TOKENS = 2048
+
+
+def _limit_client_tokens(client, limit: int):
+    """把真实 AI 客户端的输出上限压到 limit（MockClient/测试桩无 max_tokens 属性则跳过）。"""
+    mt = getattr(client, "max_tokens", None)
+    if isinstance(mt, (int, float)) and mt > limit:
+        try:
+            client.max_tokens = limit
+        except Exception:  # noqa: BLE001
+            pass
+    return client
+
+
+def _ability_for_chat(today):
+    """AI 教练聊天用的能力快照：优先复用一键评估缓存（毫秒级，数据变了会自动重算），
+    未命中才走 wizard_context（重口径约 1 秒）——每条聊天省约 1s 本地预处理。"""
+    from ..services import plan_service
+    try:
+        cached = plan_service.quick_assessment_cached(today)
+    except Exception:  # noqa: BLE001 —— 缓存异常不阻断聊天
+        cached = None
+    if cached and cached.get("vdot") is not None:
+        return {k: cached.get(k) for k in
+                ("vdot", "predictions", "zones", "evidence", "max_hr", "as_of",
+                 "year_bests", "consistency")}
+    return (plan_service.wizard_context() or {}).get("ability") or {}
 
 
 def _advice_key(today: str, extra: bool = False, note: str = "") -> str:
@@ -1470,7 +1498,7 @@ def chat(message: str) -> dict:
     if ctx is None:
         raise RuntimeError("尚未创建训练计划，请先到“训练目标”页生成课表")
     ctx["live_refresh"] = live_refresh
-    ctx["ability"] = (plan_service.wizard_context() or {}).get("ability") or {}
+    ctx["ability"] = _ability_for_chat(today)
     # 训练者这条消息像改课请求 → 提示词附上远期课表（+7 天至比赛），
     # AI 才能针对未来任意周给出带正确 id/日期的调整建议
     ctx["show_full_plan"] = "plan" in _chat_intent(message)
@@ -1488,7 +1516,7 @@ def chat(message: str) -> dict:
             "coach", "（模拟模式）收到！真实模式下我会结合你的健康数据与课表来回答。")
         return {"user_message": user_row, "reply": _chat_message_view(coach_row)}
 
-    client = _make_client(False)
+    client = _limit_client_tokens(_make_client(False), CHAT_MAX_TOKENS)
     log.info("教练聊天调用开始（模型 %s，消息 %d 字%s）",
              getattr(client, "model", "?"), len(message),
              "，联网检索已开启" if web else "")
