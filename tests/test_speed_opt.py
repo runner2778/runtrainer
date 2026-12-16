@@ -20,12 +20,18 @@ def test_default_chat_model_is_fast_tier():
 
 
 def test_make_client_defaults_to_flash(monkeypatch, fake_keyring):
+    from runtrainer.ai.deepseek_client import resolve_extra_body
     monkeypatch.setattr(settings_service, "is_mock_mode", lambda: False)
     monkeypatch.setattr(settings_service, "get_ai_provider", lambda: "deepseek")
     monkeypatch.setattr(settings_service, "get_ai_key", lambda p: "sk-test")
     c = coach_service._make_client(False)
     assert c.model == "deepseek-flash"
     assert c.max_tokens == 8192
+    # deepseek-flash 默认关闭深度思考（否则隐藏 reasoning tokens 会拖慢到数十秒）
+    assert c.extra_body == {"thinking": {"type": "disabled"}}
+    assert resolve_extra_body("deepseek", "deepseek-flash") == {"thinking": {"type": "disabled"}}
+    # v4-pro 保留默认思考（手动切换即为了更强推理）
+    assert resolve_extra_body("deepseek", "deepseek-v4-pro") is None
 
 
 def test_limit_client_tokens_caps_chat_output():
@@ -54,6 +60,17 @@ def test_ability_for_chat_prefers_quick_cache(monkeypatch):
     monkeypatch.setattr(plan_service, "quick_assessment_cached", lambda today=None: None)
     monkeypatch.setattr(plan_service, "wizard_context", lambda: {"ability": {"vdot": 60.0}})
     assert coach_service._ability_for_chat("2026-12-15")["vdot"] == 60.0
+
+
+def test_openai_client_is_reused_across_messages():
+    """同一 base_url+key 的两次聊天复用同一个 OpenAI 客户端（httpx 连接池 keep-alive），
+    避免每条消息重新 DNS/TCP/TLS 握手导致偶发数十秒延迟。"""
+    from runtrainer.ai import deepseek_client as dc
+    c1 = dc.DeepSeekClient(api_key="sk-shared-test", model="deepseek-flash", base_url="https://example.invalid/v1")
+    c2 = dc.DeepSeekClient(api_key="sk-shared-test", model="deepseek-flash", base_url="https://example.invalid/v1")
+    c3 = dc.DeepSeekClient(api_key="sk-other-test", model="deepseek-flash", base_url="https://example.invalid/v1")
+    assert c1._client is c2._client
+    assert c1._client is not c3._client
 
 
 def test_chat_json_bumps_max_tokens_when_truncated():

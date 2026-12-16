@@ -7,8 +7,10 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import threading
 import time
 
 from openai import (
@@ -49,11 +51,16 @@ PROVIDERS: dict[str, dict] = {
         # deepseek-v4-pro 推理更强但单条常 15–100 秒，仍可在设置页手动切换。
         # deepseek-v4-flash 已于 2026-09-10 下线（旧名仅被 API 重定向到 flash）。
         "models": ["deepseek-flash", "deepseek-v4-pro"],
+        # DeepSeek V4 默认开启深度思考（thinking=high）：deepseek-flash 单条实测也会先花
+        # ~1500 reasoning tokens、耗时 10–50 秒且可能把 JSON 截断。教练聊天要的是秒回：
+        # 对 flash 显式关闭思考（官方 OpenAI 兼容写法 thinking.type=disabled）。
+        # v4-pro 保留默认思考（用户手动切换即是为了更强推理）。
+        "extra_body_by_model": {"deepseek-flash": {"thinking": {"type": "disabled"}}},
         # 8192 是各模型输出上限：deepseek-flash 含隐藏 reasoning tokens（实测 ~1500），
         # 上限过小会把最终 JSON 截断；聊天调用在 coach_service 里另压到 4096。
         "max_tokens": 8192,
         "needs_key": True,
-        "hint": "Key 在 platform.deepseek.com 注册后获取，按 token 计费。默认 deepseek-flash 回复快；需要更强推理可在模型里切换 v4-pro（较慢）。",
+        "hint": "Key 在 platform.deepseek.com 注册后获取，按 token 计费。默认 deepseek-flash（已关闭深度思考，秒级回复）；需要更强推理可在模型里切换 v4-pro（较慢）。",
     },
     "zhipu": {
         "label": "智谱 GLM（免费）",
@@ -131,6 +138,26 @@ def _create_with_retry(client: OpenAI, kwargs: dict):
             time.sleep(wait)
 
 
+_OPENAI_CACHE: dict[str, OpenAI] = {}
+_OPENAI_CACHE_LOCK = threading.Lock()
+
+
+def shared_openai_client(api_key: str, base_url: str, timeout: float = TIMEOUT_S) -> OpenAI:
+    """复用同一个 OpenAI SDK 客户端（按 base_url + key 指纹缓存）。
+
+    每条聊天消息都新建 httpx 客户端会重走 DNS/TCP/TLS 握手——网络抖动时一次
+    握手可能卡数十秒（实测同参请求首次 43.9s、紧接着复用连接 0.66s）。复用客户
+    端后底层 httpx 连接池 keep-alive，后续消息直接走已建好的连接。
+    """
+    fingerprint = hashlib.sha256(f"{base_url}\0{api_key or 'none'}".encode("utf-8")).hexdigest()
+    with _OPENAI_CACHE_LOCK:
+        client = _OPENAI_CACHE.get(fingerprint)
+        if client is None:
+            client = OpenAI(api_key=api_key or "none", base_url=base_url, timeout=timeout)
+            _OPENAI_CACHE[fingerprint] = client
+        return client
+
+
 class DeepSeekClient:
     """任意 OpenAI 兼容端点客户端（DeepSeek/智谱/Ollama 通用）。"""
 
@@ -139,8 +166,7 @@ class DeepSeekClient:
         self.model = model or DEFAULT_MODEL
         self.max_tokens = max_tokens
         self.extra_body = extra_body
-        self._client = OpenAI(api_key=api_key or "none",
-                              base_url=base_url or BASE_URL, timeout=TIMEOUT_S)
+        self._client = shared_openai_client(api_key, base_url or BASE_URL)
 
     def chat_json(self, system: str, user: str, data: dict | None = None) -> dict:
         kwargs = dict(
