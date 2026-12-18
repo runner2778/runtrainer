@@ -744,14 +744,14 @@ class Api:
                 "location": weather_service.get_location()}
 
     @envelope
-    def refresh_weather(self, scope: str = "all"):
+    def refresh_weather(self, scope: str = "all", force: bool = False):
         from ..services import weather_service, more_service
         if scope == "current":
             r = weather_service.refresh_current(True)
             return {"ok": bool(r.get("ok")), "error": r.get("error"),
-                    "current": r.get("current")}
+                    "current": r.get("current"), "overview": more_service.more_overview()}
         try:
-            r = weather_service.refresh_for_activities()
+            r = weather_service.refresh_for_activities(force=bool(force))
         except Exception as e:  # noqa: BLE001
             raise RuntimeError(f"天气同步失败：{e}")
         return {**r, "overview": more_service.more_overview()}
@@ -768,7 +768,7 @@ class Api:
                 raise RuntimeError(f"找不到城市「{city}」，可填写经纬度")
             lat, lon = g["lat"], g["lon"]
         loc = weather_service.set_location(city, lat, lon)
-        return {"location": loc}
+        return {"location": loc, "changed": bool(loc.get("changed"))}
 
     @envelope
     def list_diaries(self):

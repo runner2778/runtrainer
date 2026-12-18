@@ -933,3 +933,46 @@ table th { border-bottom: 1.5px solid var(--border-strong); }
   .dash-runner-card { flex-direction: column; text-align: center; }
   .dash-runner-info .flex { justify-content: center; }
 }
+
+/* ============ 更明显的仪表盘状态样貌 + 成就详情/PB 列表 ============ */
+.dash-mood-emoji { font-size: 28px; line-height: 1; filter: drop-shadow(0 2px 6px rgba(0,0,0,.35)); }
+.dash-runner-card.state-radiant { border-color: #facc15; background: linear-gradient(135deg, rgba(250,204,21,.18), var(--bg-card)); }
+.dash-runner-card.state-energetic { border-color: #22c55e; background: linear-gradient(135deg, rgba(34,197,94,.15), var(--bg-card)); }
+.dash-runner-card.state-tired { border-color: #f97316; background: linear-gradient(135deg, rgba(249,115,22,.16), var(--bg-card)); }
+.dash-runner-card.state-dark_circles { border-color: #6366f1; background: linear-gradient(135deg, rgba(99,102,241,.18), var(--bg-card)); }
+.dash-runner-card.state-radiant .dash-runner-stage { box-shadow: 0 0 30px rgba(250,204,21,.4); }
+.dash-runner-card.state-energetic .dash-runner-stage { box-shadow: 0 0 24px rgba(34,197,94,.35); }
+.dash-runner-card.state-tired .dash-runner-stage { box-shadow: 0 0 24px rgba(249,115,22,.35); }
+.dash-runner-card.state-dark_circles .dash-runner-stage { box-shadow: 0 0 24px rgba(99,102,241,.4); background: repeating-conic-gradient(#1e1b4b 0% 25%, #312e81 0% 50%) 50% / 22px 22px; }
+.dash-runner-card.state-energetic .dash-runner-svg, .dash-runner-card.state-radiant .dash-runner-svg { animation: dashBounce 0.9s ease-in-out infinite alternate; }
+.dash-runner-card.state-tired .dash-runner-svg { animation: dashSway 1.8s ease-in-out infinite alternate; }
+.dash-runner-card.state-dark_circles .dash-runner-svg { animation: dashDroop 2.6s ease-in-out infinite alternate; }
+.dash-runner-card.state-radiant .dash-runner-stage-label,
+.dash-runner-card.state-energetic .dash-runner-stage-label { font-size: 13px; padding: 3px 12px; }
+.dash-runner-svg .more-pixel-svg { width: 170px; height: 255px; }
+.dash-runner-action { font-size: 14px; }
+.dash-runner-action b { font-size: 16px; }
+@keyframes dashBounce { from { transform: translateY(2px); } to { transform: translateY(-5px); } }
+@keyframes dashSway { from { transform: rotate(-2deg); } to { transform: rotate(2deg); } }
+@keyframes dashDroop { from { transform: translateY(0); } to { transform: translateY(5px); } }
+
+.more-ach-card { cursor: pointer; }
+.more-ach-card:not(.locked):hover { transform: translateY(-3px) scale(1.03); box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+.more-ach-card.locked:hover { filter: grayscale(1); opacity: .8; }
+.more-ach-modal { width: 460px; max-width: 92vw; }
+.more-ach-bigbadge { width: 96px; height: 96px; flex: none; }
+.more-ach-bigbadge .more-badge-svg { width: 100%; height: 100%; image-rendering: pixelated; }
+.more-ach-detail { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.more-ach-line { display: flex; gap: 10px; align-items: center; font-size: 13px; }
+.more-ach-line > .muted { width: 64px; flex: none; }
+.more-badge-on { background: var(--accent); color: #fff; }
+.more-pb-list { display: flex; flex-direction: column; gap: 5px; max-height: 540px; overflow: auto; padding-right: 4px; }
+.more-pb-row { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-hover); cursor: pointer; font-size: 12px; border-left: 4px solid #c07a45; }
+.more-pb-row:hover { border-color: var(--accent); background: var(--bg-card); }
+.more-pb-row.silver { border-left-color: #cbd5e1; } .more-pb-row.gold { border-left-color: #facc15; }
+.more-pb-row.platinum { border-left-color: #67e8f9; } .more-pb-row.diamond { border-left-color: #c4b5fd; }
+.more-pb-tag { min-width: 68px; font-weight: 700; font-size: 11px; color: var(--text-muted); }
+.more-pb-rowtime { font-size: 16px; font-variant-numeric: tabular-nums; min-width: 66px; }
+.more-pb-rowms { flex: 1; color: var(--accent); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.more-pb-rowdate { color: var(--text-muted); font-size: 11px; }
+.more-pb-prev { color: var(--text-muted); font-size: 10.5px; min-width: 56px; text-align: right; }

@@ -84,17 +84,19 @@ def test_achievements_totals_diary_gear_routes_identity(monkeypatch, tmp_path):
     gear = more_service.list_gear()["gear"][0]
     assert gear["total_km"] == pytest.approx(100 + 21.1, abs=0.2)
     assert gear["used_count"] == 1
-    # 路线：半马解锁 21.1 路线；自定义 GPX
-    routes = more_service.list_routes()["routes"]
-    half = [r for r in routes if r["key"] == "half_21k"][0]
-    assert half["unlocked"] is True
+    # 路线：只保留用户自己的路线（不再有虚构预置路线）；GPX 导入与文字路书
+    assert more_service.list_routes()["routes"] == []
     gpx = ('<?xml version="1.0"?><gpx><trk><trkseg>'
            '<trkpt lat="30.27" lon="120.15"/><trkpt lat="30.28" lon="120.16"/>'
            '<trkpt lat="30.29" lon="120.17"/></trkseg></trk></gpx>')
     parsed = more_service.parse_gpx(gpx)
     assert parsed["n_points"] == 3 and parsed["distance_m"] > 0
     custom = more_service.save_route({"name": "自定义线", "gpx_text": gpx})
-    assert custom["unlocked"] is True
+    assert custom["unlocked"] is True and custom["has_gpx"] is True
+    text_route = more_service.save_route({"name": "文字路书", "distance_m": 5.0, "description": "绕湖一圈"})
+    assert text_route["has_gpx"] is False
+    with pytest.raises(ValueError):
+        more_service.save_route({"name": "无距离", "description": "x"})
     # 身份
     more_service.pace_convert({"mode": "race", "distance_m": 42195, "time": "2:40:00"})
     more_service.save_identity({"nickname": "测试跑者", "pixel": {"kenya_bracelet": True, "top_color": "#2563eb"}})
@@ -179,3 +181,19 @@ def test_bridge_envelope_methods_exist():
     assert res["ok"] is True and res["data"]["total"] >= 100
     p = api.pace_convert({"mode": "treadmill", "speed_kmh": 10})
     assert p["ok"] and p["data"]["pace_text"] == "6:00"
+
+
+def test_weather_location_change_clears_cache_and_uses_preset(monkeypatch):
+    row = {"code": 1, "precip": 0, "rain": 0, "snow": 0, "tmax": 20, "tmin": 10, "wind": 8,
+           "sunrise": "2026-06-01T05:00", "sunset": "2026-06-01T19:00"}
+    more_repo.upsert_weather_rows([{**row, "date": "2026-12-15", "descr": "晴", "source": "test"}])
+    assert more_repo.get_weather("2026-12-15") is not None
+    lat, lon = weather_service.CITY_PRESETS["北京"]
+    weather_service.set_location("北京", lat, lon)
+    loc = weather_service.get_location()
+    assert loc["city"] == "北京" and abs(loc["lat"] - 39.9042) < 0.01
+    # 换城市必须清空旧缓存，避免"日期已全 → 不重新拉取"的同步错误
+    assert more_repo.get_weather("2026-12-15") is None
+    g = weather_service.geocode_city("上海市")
+    assert g["city"] == "上海" and abs(g["lon"] - 121.4737) < 0.01
+    weather_service.set_location("杭州")

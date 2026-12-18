@@ -240,7 +240,7 @@ const HTML = `
     <span class="muted small">成就 · 日记 · 路线 · 装备 · 换算 · 跑者名片</span>
     <div class="spacer"></div>
     <div class="more-weather-chip" x-show="weather" x-text="weatherText()"></div>
-    <button class="btn small" @click="refreshWeather()" :disabled="weatherBusy" x-text="weatherBusy ? '同步天气中…' : '🌦 刷新天气'"></button>
+    <button class="btn small" @click="refreshWeather(false, false)" :disabled="weatherBusy" x-text="weatherBusy ? '同步天气中…' : '🌦 刷新天气'"></button>
   </div>
 
   <div class="more-tabs">
@@ -266,6 +266,7 @@ const HTML = `
       <div class="flex" style="gap:4px">
         <input type="text" x-model="locCity" placeholder="城市（如 杭州）" style="width:110px" @keydown.enter="saveLocation()">
         <button class="btn small" @click="saveLocation()" :disabled="weatherBusy">设地点</button>
+        <span class="muted small" x-show="overview.weather_location" x-text="'（' + Number(overview.weather_location.lat).toFixed(2) + ', ' + Number(overview.weather_location.lon).toFixed(2) + '）'"></span>
         <span class="muted small" x-text="overview.weather_days ? ('已缓存 ' + overview.weather_days + ' 天') : ''"></span>
       </div>
     </div>
@@ -278,6 +279,7 @@ const HTML = `
         <div class="flex" style="flex-wrap:wrap;gap:10px;align-items:center">
           <div class="hero"><span class="big" x-text="ach ? ach.unlocked_count : '—'"></span><span class="unit"> / <span x-text="ach ? ach.total : ''"></span> 已解锁</span></div>
           <div class="spacer"></div>
+          <input type="text" x-model="achQuery" @input="renderAchView()" placeholder="搜索成就名称 / 条件…" style="width:190px">
           <button class="btn small" @click="loadAch(true)" :disabled="achBusy" x-text="achBusy ? '结算中…' : '🔄 重新结算成就'"></button>
         </div>
         <div class="more-cat-chips mt8">
@@ -286,9 +288,9 @@ const HTML = `
             <button class="more-chip" :class="{active: achCat===c.name}" @click="achCat=c.name; renderAchView()" x-text="c.name + ' ' + c.unlocked + '/' + c.total"></button>
           </template>
         </div>
-        <div class="flex mt8" style="gap:12px;flex-wrap:wrap">
+        <div class="flex mt8" style="gap:12px;flex-wrap:wrap;align-items:center">
           <label class="more-check"><input type="checkbox" x-model="achShowAll" @change="renderAchView()"> 显示未解锁</label>
-          <span class="muted small">共 <b x-text="ach ? ach.total : 0"></b> 个成就 · 分 9 大系列多等级；破 PB 自动生成收藏卡，旧卡永不被覆盖</span>
+          <span class="muted small">共 <b x-text="ach ? ach.total : 0"></b> 个成就 · 9 大系列多等级 · <b>点任意徽章可查看达成条件、详情与当前进度</b></span>
         </div>
       </div>
 
@@ -303,47 +305,101 @@ const HTML = `
               </div>
               <div class="more-badge-grid">
                 <template x-for="a in fam.items" :key="a.id">
-                  <div class="more-ach-card" :class="[a.tier, {locked: !a.unlocked}]" :title="a.desc + '（' + (a.unlocked ? '已解锁' : '未解锁') + '）'">
+                  <div class="more-ach-card" :class="[a.tier, {locked: !a.unlocked}]" @click="openAch(a)" :title="'点击查看详情：' + a.name">
                     <div class="more-badge-wrap" x-html="badgeSvg(a)"></div>
                     <div class="more-ach-name" x-text="a.name"></div>
-                    <div class="more-ach-sub" x-text="tierLabel(a.tier)"></div>
+                    <div class="more-ach-sub" x-text="tierLabel(a.tier) + (a.unlocked ? ' · 已达成' : ' · 未达成')"></div>
                   </div>
                 </template>
               </div>
             </div>
           </template>
-          <div class="muted" x-show="ach && !achFamilies.length">当前筛选下没有成就</div>
+          <div class="muted" x-show="ach && !achFamilies.length">当前筛选下没有成就（试试清空搜索或勾选「显示未解锁」）</div>
         </div>
 
         <div>
           <div class="card">
-            <h3>🃏 PB 收藏卡（每次破 PB 生成一张，旧卡保留）</h3>
+            <div class="flex mb8" style="flex-wrap:wrap;gap:6px;align-items:center">
+              <h3 style="margin:0">🃏 PB 收藏卡 <span class="muted small" x-text="'（共 ' + (ach ? ach.pb_cards.length : 0) + ' 张）'"></span></h3>
+              <div class="spacer"></div>
+              <button class="btn small" x-show="ach && ach.pb_cards.length > 12" @click="pbShowAll = !pbShowAll" x-text="pbShowAll ? '收起' : '展开全部'"></button>
+            </div>
             <div class="more-pb-best mb8">
               <template x-for="(b, k) in (ach ? ach.pb_best : {})" :key="k">
                 <div class="more-pb-best-item"><span class="muted" x-text="b.label"></span><b x-text="b.best_text || '—'"></b></div>
               </template>
             </div>
-            <div class="more-pb-cards">
-              <template x-for="c in (ach ? ach.pb_cards : []).slice(0, 60)" :key="c.id">
-                <div class="more-pb-card" :class="c.tier">
-                  <div class="more-pb-top"><span class="more-pb-dist" x-text="c.distance_label"></span><span class="more-pb-milestone" x-text="c.milestone"></span></div>
-                  <div class="more-pb-time" x-text="fmtPaceOrTime(c.time_s)"></div>
-                  <div class="more-pb-date" x-text="c.achieved_date + ' · ' + (c.activity_name || '')"></div>
-                  <div class="more-pb-foot"><span x-text="'#' + c.id"></span><span x-text="c.prev_time_s ? ('前 ' + fmtPaceOrTime(c.prev_time_s)) : '首个记录'"></span></div>
+            <div class="more-cat-chips mb8">
+              <button class="more-chip" :class="{active: pbFilter==='all'}" @click="pbFilter='all'">全部距离</button>
+              <template x-for="d in pbDistanceFilters()" :key="d.key">
+                <button class="more-chip" :class="{active: pbFilter===d.key}" @click="pbFilter=d.key" x-text="d.label + ' (' + d.count + ')'"></button>
+              </template>
+            </div>
+            <div class="more-pb-list">
+              <template x-for="c in pbFiltered()" :key="c.id">
+                <div class="more-pb-row" :class="c.tier" @click="openPb(c)">
+                  <span class="more-pb-tag" x-text="c.distance_label"></span>
+                  <b class="more-pb-rowtime" x-text="fmtPaceOrTime(c.time_s)"></b>
+                  <span class="more-pb-rowms" x-text="c.milestone || ''"></span>
+                  <span class="more-pb-rowdate" x-text="c.achieved_date"></span>
+                  <span class="more-pb-prev" x-text="c.prev_time_s ? ('前 ' + fmtPaceOrTime(c.prev_time_s)) : '首个记录'"></span>
                 </div>
               </template>
             </div>
-            <div class="muted small" x-show="ach && !ach.pb_cards.length">还没有 PB 卡：导入/同步跑步记录后再点重新结算。</div>
+            <div class="muted small" x-show="ach && !pbFiltered().length">该距离暂无 PB 卡；导入/同步跑步记录后再点重新结算。</div>
           </div>
           <div class="card">
             <h3>ℹ️ 说明</h3>
             <p class="muted small" style="line-height:1.7;margin:0">
-              成就覆盖「登峰之路」各距离多等级（400m / 1km / 5km / 10km / 半马 / 全马）、累计与单次里程、速度、连续打卡与时段、节日、天气、PB 卡收藏、一赛多破、路线、日记、装备与身份小工具，共 <b x-text="ach ? ach.total : 0"></b> 项。<br>
-              同一次跑步若同时刷新多个距离 PB，会分别生成多张卡；天气类成就在「刷新天气」写入缓存后自动结算。
+              成就覆盖「登峰之路」各距离多等级、累计/单次里程、速度、连续打卡与时段、节日、天气、PB 卡收藏、一赛多破、路线、日记、装备与身份小工具，共 <b x-text="ach ? ach.total : 0"></b> 项。<br>
+              每破一次 PB 生成一张新卡并永久保留；同一次跑步同时刷新多个距离 PB 时会分别记卡。点 PB 卡片可查看该次突破详情。
             </p>
           </div>
         </div>
       </div>
+
+      <template x-if="achDetail">
+        <div class="modal-mask" @click.self="achDetail=null">
+          <div class="modal more-ach-modal">
+            <div class="flex" style="gap:16px;align-items:center">
+              <div class="more-ach-bigbadge" x-html="badgeSvg(achDetail)"></div>
+              <div style="flex:1;min-width:0">
+                <h3 style="margin:0 0 4px" x-text="achDetail.name"></h3>
+                <div class="flex" style="gap:6px;flex-wrap:wrap">
+                  <span class="badge soft" x-text="achDetail.family"></span>
+                  <span class="badge soft" x-text="achDetail.category"></span>
+                  <span class="badge" :class="achDetail.unlocked ? 'more-badge-on' : 'soft'" x-text="tierLabel(achDetail.tier) + ' · ' + (achDetail.unlocked ? '已达成' : '未达成')"></span>
+                </div>
+              </div>
+            </div>
+            <div class="more-ach-detail">
+              <div class="more-ach-line"><span class="muted">达成条件</span><b x-text="achDetail.condition || achDetail.desc"></b></div>
+              <div class="more-ach-line"><span class="muted">当前状况</span><span x-text="achDetail.current_text || '—'"></span></div>
+              <div class="more-ach-line"><span class="muted">目标</span><span x-text="achDetail.target_text || '—'"></span></div>
+              <div class="more-ach-line"><span class="muted">进度</span><span style="flex:1"><span class="more-progress" style="display:block"><span :style="'display:block;height:100%;background:var(--accent);border-radius:999px;width:' + Math.min(100, achDetail.progress || 0) + '%'"></span></span></span><b x-text="(achDetail.progress || 0) + '%'"></b></div>
+              <div class="more-ach-line" x-show="achDetail.unlocked && achDetail.unlocked_at"><span class="muted">解锁时间</span><span x-text="fmtUnlockTime(achDetail.unlocked_at)"></span></div>
+              <p class="muted small" style="margin:8px 0 0" x-text="achDetail.desc"></p>
+            </div>
+            <div class="flex mt8" style="justify-content:flex-end"><button class="btn" @click="achDetail=null">关闭</button></div>
+          </div>
+        </div>
+      </template>
+      <template x-if="pbDetail">
+        <div class="modal-mask" @click.self="pbDetail=null">
+          <div class="modal">
+            <h3>🃏 PB 收藏卡详情</h3>
+            <div class="more-ach-detail">
+              <div class="more-ach-line"><span class="muted">距离</span><b x-text="pbDetail.distance_label"></b></div>
+              <div class="more-ach-line"><span class="muted">成绩</span><b x-text="fmtPaceOrTime(pbDetail.time_s)"></b></div>
+              <div class="more-ach-line"><span class="muted">达级</span><span x-text="pbDetail.milestone || '—'"></span></div>
+              <div class="more-ach-line"><span class="muted">活动</span><span x-text="(pbDetail.achieved_date || '') + ' · ' + (pbDetail.activity_name || '')"></span></div>
+              <div class="more-ach-line"><span class="muted">此前最佳</span><span x-text="pbDetail.prev_time_s ? fmtPaceOrTime(pbDetail.prev_time_s) : '首个记录'"></span></div>
+              <div class="more-ach-line"><span class="muted">卡号</span><span x-text="'#' + pbDetail.id"></span></div>
+            </div>
+            <div class="flex mt8" style="justify-content:flex-end"><button class="btn" @click="pbDetail=null">关闭</button></div>
+          </div>
+        </div>
+      </template>
     </div>
   </template>
 
@@ -433,7 +489,7 @@ const HTML = `
                 <select x-model="diaryForm.route_id">
                   <option value="">不插入路线</option>
                   <template x-for="r in opts.routes" :key="r.id">
-                    <option :value="String(r.id)" x-text="(r.unlocked ? '🗺 ' : '🔒 ') + r.name + ' · ' + (r.distance_m/1000).toFixed(1) + 'km' + (r.unlocked ? '' : '（未解锁）')"></option>
+                    <option :value="String(r.id)" x-text="'🗺 ' + r.name + ' · ' + (r.distance_m/1000).toFixed(1) + 'km' + ((r.points && r.points.length) ? '（GPX）' : '（文字路书）')"></option>
                   </template>
                 </select>
               </div>
@@ -473,60 +529,53 @@ const HTML = `
       <div class="grid cols-2">
         <div class="card">
           <div class="flex mb8">
-            <h3 style="margin:0">🗺 路线库</h3>
-            <span class="muted small" x-text="'已解锁 ' + routes.filter(r=>r.unlocked).length + '/' + routes.length"></span>
+            <h3 style="margin:0">🗺 我的路线</h3>
+            <span class="muted small" x-text="'共 ' + routes.length + ' 条（只显示你添加的真实路线）'"></span>
             <div class="spacer"></div>
-            <button class="btn small" @click="openRouteForm()">＋ 添加新路线</button>
+            <button class="btn small primary" @click="openRouteForm()">＋ 添加路线</button>
           </div>
-          <div class="more-route-grid">
+          <div class="more-route-grid" x-show="routes.length">
             <template x-for="r in routes" :key="r.id">
-              <div class="more-route-card" :class="{locked: !r.unlocked}">
-                <div class="more-route-map" x-html="r.unlocked ? routeSvg(r.points) : '<div class=\\'more-route-lock\\'>🔒</div>'"></div>
+              <div class="more-route-card">
+                <div class="more-route-map">
+                  <template x-if="r.points && r.points.length"><div x-html="routeSvg(r.points)"></div></template>
+                  <template x-if="!r.points || !r.points.length"><div class="more-route-lock" title="文字路书（无轨迹）">📝</div></template>
+                </div>
                 <div class="more-route-info">
                   <div class="flex"><b x-text="r.name"></b><span class="badge soft" x-text="(r.distance_m/1000).toFixed(1) + ' km'"></span>
-                    <span class="spacer"></span><span class="badge" x-text="r.builtin ? (r.unlocked ? '已解锁' : '未解锁') : '自定义'"></span></div>
+                    <span class="spacer"></span><span class="badge soft" x-text="(r.points && r.points.length) ? 'GPX 轨迹' : '文字路书'"></span></div>
                   <div class="muted small" x-text="r.description || ''"></div>
-                  <div class="muted small" x-show="!r.unlocked" x-text="unlockHint(r)"></div>
                   <div class="flex mt8" style="gap:4px">
-                    <button class="btn small" x-show="r.unlocked" @click="diaryWithRoute(r)">写日记</button>
-                    <button class="btn small" x-show="!r.builtin" @click="removeRoute(r)">删除</button>
+                    <button class="btn small" @click="diaryWithRoute(r)">写日记</button>
+                    <button class="btn small" @click="removeRoute(r)">删除</button>
                   </div>
                 </div>
               </div>
             </template>
           </div>
+          <div class="muted" x-show="!routes.length">还没有自己的路线。点右上角「添加路线」上传 GPX 轨迹，或只写路线名称+距离+说明作为文字路书。</div>
         </div>
         <div class="card">
-          <h3>路线是怎么来的？</h3>
+          <h3>路线说明</h3>
           <p class="muted small" style="line-height:1.7">
-            真实活动库里存的是逐点心率/速度/步频，没有 GPS 经纬度，所以内置路线用「解锁规则 + 示意轨迹」呈现；你可以上传 GPX 轨迹文件或从任意一次跑步记录生成自定义路线。<br>
-            解锁规则：单次跑得够远 / 单月跑量 / 累计跑量达到门槛即自动解锁，并在成就墙记为「路线」成就。<br>
-            日记里插入的路线会渲染成 SVG 轨迹卡片；「分享」会生成带路线的分享图。
+            这里只展示<strong>你自己添加的路线</strong>，不再有虚构的预置路线。<br>
+            · 有 GPX 轨迹文件 → 导入后自动解析距离并绘制真实轨迹；<br>
+            · 没有 GPX → 也可以只填名称、距离和路况说明，保存为文字路书（不伪造地图）。<br>
+            · 日记里可插入你的路线；添加到一定数量会解锁「我的路线」成就。
           </p>
-          <div class="more-route-stats mt8" x-show="routeStats">
-            <span>累计 <b x-text="routeStats ? routeStats.total_km.toFixed(1) : 0"></b> km</span>
-            <span>最远单次 <b x-text="routeStats ? routeStats.max_single_km.toFixed(1) : 0"></b> km</span>
-            <span>最高月跑量 <b x-text="routeStats ? routeStats.max_month_km.toFixed(1) : 0"></b> km</span>
-          </div>
         </div>
       </div>
 
       <template x-if="routeForm">
         <div class="modal-mask" @click.self="routeForm=null">
           <div class="modal wide">
-            <h3>添加新路线</h3>
+            <h3>添加自己的路线</h3>
             <div class="grid cols-2" style="gap:10px">
-              <div class="form-row"><label>路线名称</label><input type="text" x-model="routeForm.name" placeholder="如 西湖环线"></div>
-              <div class="form-row"><label>距离（km，可留空由 GPX/活动计算）</label><input type="number" step="0.1" x-model="routeForm.distance_km"></div>
-              <div class="form-row"><label>从一次跑步记录生成（可选）</label>
-                <select x-model="routeForm.activity_id">
-                  <option value="">不指定</option>
-                  <template x-for="a in opts.activities.slice(0, 120)" :key="a.id"><option :value="String(a.id)" x-text="a.date + ' · ' + a.name + ' · ' + (a.distance_m ? (a.distance_m/1000).toFixed(1)+'km' : '')"></option></template>
-                </select>
-              </div>
-              <div class="form-row"><label>上传 GPX 轨迹（可选）</label><input type="file" accept=".gpx,.xml,text/xml" @change="pickGpx($event)"></div>
+              <div class="form-row"><label>路线名称 *</label><input type="text" x-model="routeForm.name" placeholder="如 西湖环线"></div>
+              <div class="form-row"><label>距离（km，上传 GPX 时可留空自动计算）</label><input type="number" step="0.1" x-model="routeForm.distance_km"></div>
+              <div class="form-row" style="grid-column:span 2"><label>上传 GPX 轨迹文件（可选，推荐）</label><input type="file" accept=".gpx,.xml,text/xml" @change="pickGpx($event)"></div>
             </div>
-            <div class="form-row"><label>描述</label><input type="text" x-model="routeForm.description" placeholder="路况、补给、注意事项"></div>
+            <div class="form-row"><label>路况 / 补给 / 说明</label><input type="text" x-model="routeForm.description" placeholder="路面、爬升、补水点、注意事项"></div>
             <div class="muted small" x-show="routeForm.gpx_name" x-text="'已读取 GPX：' + routeForm.gpx_name"></div>
             <div class="flex mt8" style="justify-content:flex-end">
               <button class="btn" @click="routeForm=null">取消</button>
@@ -756,7 +805,7 @@ const HTML = `
             <button class="btn small" @click="randomPixel()">🎲 随机造型</button></div>
           <div class="more-pixel-stage">
             <div x-html="runnerSvg(ident.pixel, 'more-pixel-big')"></div>
-            <span class="muted small">实时预览 · 保存后写入身份名片 · 仪表盘会按健康状态做动作、节日自动叠装扮</span>
+            <span class="muted small">实时预览自定义形象（与仪表盘状态分开）· 仪表盘会在此形象上叠加今日健康动作 / 节日装扮</span>
           </div>
           <div class="more-pixel-controls">
             <div class="form-row"><label>性别</label><select x-model="ident.pixel.gender"><option value="male">男</option><option value="female">女</option></select></div>
@@ -771,10 +820,14 @@ const HTML = `
             </div></div>
             <div class="form-row"><label>表情（平平无奇/待机时生效，状态动作优先）</label><select x-model="ident.pixel.expression">
               <option value="smile">微笑</option><option value="happy">开心</option><option value="focus">专注</option><option value="cool">酷</option>
-              <option value="wink">眨眼</option><option value="surprised">惊讶</option><option value="sleepy">困倦</option><option value="determined">坚定</option></select></div>
+              <option value="wink">眨眼</option><option value="surprised">惊讶</option><option value="shocked">震惊</option><option value="sleepy">困倦</option><option value="determined">坚定</option>
+              <option value="serious">严肃</option><option value="laugh">大笑</option><option value="star">星星眼</option><option value="sad">难过</option><option value="angry">生气</option>
+              <option value="blush">害羞脸红</option><option value="deadpan">面无表情</option><option value="smirk">坏笑</option></select></div>
             <div class="form-row"><label>发型</label><select x-model="ident.pixel.hair_style">
               <option value="short">短发</option><option value="buzz">寸头</option><option value="medium">中长发</option><option value="long">长发</option>
-              <option value="ponytail">马尾</option><option value="bun">丸子头</option><option value="mohawk">莫西干</option><option value="bald">光头</option></select></div>
+              <option value="ponytail">马尾</option><option value="bun">丸子头</option><option value="mohawk">莫西干</option><option value="bald">光头</option>
+              <option value="afro">爆炸头</option><option value="curly">卷发</option><option value="twintails">双马尾</option><option value="braids">脏辫</option>
+              <option value="spiky">刺猬头</option><option value="side_part">偏分</option><option value="undercut">铲青</option></select></div>
             <div class="form-row"><label>发色</label><input type="color" x-model="ident.pixel.hair_color"></div>
             <div class="form-row"><label>胡须</label><select x-model="ident.pixel.beard">
               <option value="none">无</option><option value="stubble">胡茬</option><option value="mustache">八字胡</option><option value="goatee">山羊胡</option><option value="full">络腮胡</option></select></div>
@@ -787,7 +840,8 @@ const HTML = `
             <div class="form-row"><label>头饰 / 手套颜色</label><input type="color" x-model="ident.pixel.headwear_color"></div>
             <div class="form-row"><label>上衣类型</label><select x-model="ident.pixel.top_type">
               <option value="singlet">比赛背心</option><option value="tank">无袖背心</option><option value="tshirt">短袖 T 恤</option><option value="crop">短款上衣</option>
-              <option value="long_sleeve">长袖</option><option value="jacket">外套</option><option value="hoodie">连帽衫</option></select></div>
+              <option value="long_sleeve">长袖</option><option value="jacket">外套</option><option value="hoodie">连帽衫</option>
+              <option value="shirtless">赤膊（男性/只穿短裤）</option><option value="sports_bra">运动背心 / 运动内衣</option></select></div>
             <div class="form-row"><label>上衣颜色</label><input type="color" x-model="ident.pixel.top_color"></div>
             <div class="form-row"><label>下装类型</label><select x-model="ident.pixel.bottom_type">
               <option value="shorts">运动短裤</option><option value="split_shorts">开叉短裤</option><option value="half_tights">七分紧身裤</option>
@@ -800,7 +854,47 @@ const HTML = `
             <div class="form-row"><label>鞋子主色</label><input type="color" x-model="ident.pixel.shoes_color"></div>
             <div class="form-row"><label>鞋子侧条 / 细节色</label><input type="color" x-model="ident.pixel.shoes_accent"></div>
             <div class="form-row"><label>手表</label><select x-model="ident.pixel.watch">
-              <option value="garmin">佳明</option><option value="coros">高驰</option><option value="apple">苹果表</option><option value="polar">Polar</option><option value="suunto">颂拓</option><option value="none">不戴</option></select></div>
+              <option value="garmin">戴手表</option><option value="none">不戴</option></select></div>
+            <div class="form-row"><label>手表颜色</label><input type="color" x-model="ident.pixel.watch_color"></div>
+            <div class="form-row"><label>运动风格 / 精英装扮（自定义形象，可与节日装扮叠加）</label><select x-model="ident.pixel.style_pack">
+              <option value="none">无</option><option value="elite">精英竞速（金边+白臂套+运动眼镜）</option>
+              <option value="kipchoge">基普乔格风（白发带+橙黄条纹+肯尼亚腕带）</option>
+              <option value="ekiden">箱根驿传（斜挎接力带+白发带）</option>
+              <option value="national">国家队（红金战袍+国旗标）</option>
+              <option value="trail">越野跑者（水袋背心+软水壶）</option>
+              <option value="night">夜跑反光（荧光条+头灯）</option>
+              <option value="winter">冬训套装（蓝围巾+针织帽+手套）</option>
+              <option value="summer">夏日清凉（头带+黄色腕带）</option>
+              <option value="retro">复古田径（红白发带+条纹袜）</option>
+              <option value="street">街头跑者（连帽+墨镜）</option>
+              <option value="champion">冠军领奖（金冠+金牌+彩带）</option>
+              <option value="suit">正装绅士（领结+领带）</option>
+              <option value="track_club">田径队（队服条纹+队长袖标）</option>
+              <option value="hero">英雄（金披肩+胸徽）</option>
+              <option value="focus_mode">专注跑者（深色头带+青色胸线）</option>
+              <option value="nike_elite">荧光竞速（灵感：Nike 精英黑绿）</option>
+              <option value="adidas_classic">三条杠经典（灵感：Adidas 黑白红）</option>
+              <option value="asics_stable">稳定支撑蓝（灵感：Asics 蓝白）</option>
+              <option value="on_cloud">极简云白（灵感：On 白黑）</option>
+              <option value="lining_red">国潮红黄（灵感：李宁国家队）</option>
+              <option value="xtep_champ">冠军粉金（灵感：特步冠军装）</option>
+              <option value="brooks_retro">蓝黄复古（灵感：Brooks 复古）</option>
+              <option value="hoka_cloud">厚底云朵（灵感：HOKA 粉青）</option>
+              <option value="salomon_trail">红黑越野（灵感：Salomon 越野）</option>
+              <option value="mizuno_wave">蓝白波浪（灵感：Mizuno 竞速）</option>
+              <option value="nb_heritage">藏青复古红（灵感：NB 经典）</option>
+              <option value="puma_speed">红黑黄竞速（灵感：Puma 飞人）</option>
+              </select></div>
+            <div class="form-row"><label>自选节日装扮（仪表盘无节日时使用；节日当天自动换装）</label><select x-model="ident.pixel.outfit_pref">
+              <option value="none">无</option><option value="christmas">圣诞装扮</option><option value="spring">春节喜庆装</option>
+              <option value="newyear">元旦新年装</option><option value="birthday">生日限定装扮</option><option value="halloween">万圣搞怪装</option>
+              <option value="midautumn">中秋团圆装</option><option value="dragonboat">端午安康装</option><option value="nationalday">国庆红装</option>
+              <option value="valentine">情人节浪漫装</option><option value="qixi">七夕浪漫装</option><option value="lantern">元宵灯会装</option>
+              <option value="children">六一童心装</option><option value="teacher">教师节感恩装</option><option value="double11">双十一耐力装</option></select></div>
+            <div class="form-row"><label>臂套</label><select x-model="ident.pixel.arm_sleeves">
+              <option value="none">不戴</option><option value="white">白色</option><option value="black">黑色</option><option value="top">同主色</option><option value="neon">荧光</option></select></div>
+            <div class="form-row"><label>绶带颜色</label><input type="color" x-model="ident.pixel.sash_color"></div>
+            <div class="form-row"><label>披风颜色</label><input type="color" x-model="ident.pixel.cape_color"></div>
             <div class="form-row"><label>颈部配饰</label><select x-model="ident.pixel.neckwear">
               <option value="none">不戴</option><option value="buff">运动颈套</option><option value="scarf">围巾</option></select></div>
             <div class="form-row"><label>颈套 / 围巾颜色</label><input type="color" x-model="ident.pixel.neckwear_color"></div>
@@ -812,6 +906,12 @@ const HTML = `
               <label class="more-check"><input type="checkbox" x-model="ident.pixel.running_belt"> 路跑腰包</label>
               <label class="more-check"><input type="checkbox" x-model="ident.pixel.gloves"> 手套</label>
               <label class="more-check"><input type="checkbox" x-model="ident.pixel.knee_band"> 护膝 / 膝带</label>
+              <label class="more-check"><input type="checkbox" x-model="ident.pixel.reflective_vest"> 反光背心</label>
+              <label class="more-check"><input type="checkbox" x-model="ident.pixel.headlamp"> 头灯</label>
+              <label class="more-check"><input type="checkbox" x-model="ident.pixel.sash"> 接力绶带</label>
+              <label class="more-check"><input type="checkbox" x-model="ident.pixel.cape"> 披风</label>
+              <label class="more-check"><input type="checkbox" x-model="ident.pixel.tattoo"> 纹身</label>
+              <label class="more-check"><input type="checkbox" x-model="ident.pixel.freckles"> 雀斑</label>
             </div></div>
           </div>
         </div>
@@ -859,6 +959,11 @@ export function initMore() {
     achCat: '全部',
     achShowAll: false,
     achFamilies: [],
+    achQuery: '',
+    achDetail: null,
+    pbFilter: 'all',
+    pbShowAll: false,
+    pbDetail: null,
 
     // diaries / options
     diaries: [],
@@ -907,19 +1012,22 @@ export function initMore() {
       if (this.overview.identity) this.ident = JSON.parse(JSON.stringify(this.overview.identity));
       if (!this.weather && !this._weatherTried) { this._weatherTried = true; this.refreshWeather(true); }
     },
-    async refreshWeather(silent = false) {
+    async refreshWeather(silent = false, forceAll = false) {
       if (this.weatherBusy) return;
       this.weatherBusy = true;
       try {
-        const r = await tryCall('refresh_weather', 'all');
-        if (!r.ok) { if (!silent) this.toast('天气同步失败：' + r.error); return; }
+        // 有活动天气缓存时只刷新当前实况；没有缓存/切城市后走完整补拉
+        const needAll = forceAll || !this.overview.weather_days;
+        const r = await tryCall('refresh_weather', needAll ? 'all' : 'current', needAll ? false : true);
+        if (!r.ok) { if (!silent) this.toast('天气同步失败：' + (r.error || '网络超时')); return; }
         if (r.data && r.data.overview) {
           this.overview = r.data.overview;
-          this.weather = this.overview.weather || (r.data.current ? Object.assign({ city: this.locCity }, r.data.current) : this.weather);
+          this.weather = this.overview.weather || r.data.current || this.weather;
+        } else if (r.data && r.data.current) {
+          this.weather = r.data.current;
         }
-        const cur = await tryCall('get_weather', false);
-        if (cur.ok && cur.data && cur.data.current) this.weather = cur.data.current;
-        if (!silent) this.toast(r.data && r.data.fetched ? ('天气已同步：写入 ' + r.data.fetched + ' 天') : '天气同步完成（无网络时可能无新数据）');
+        if (r.data && r.data.location) this.locCity = r.data.location.city || this.locCity;
+        if (!silent) this.toast(needAll && r.data && r.data.fetched ? ('天气已同步：写入 ' + r.data.fetched + ' 天') : '当前天气已刷新');
         await this.loadAch(false);
       } finally { this.weatherBusy = false; }
     },
@@ -929,10 +1037,14 @@ export function initMore() {
       this.weatherBusy = true;
       try {
         const r = await tryCall('set_weather_location', city);
-        if (!r.ok) { this.toast(r.error); return; }
+        if (!r.ok) { this.toast(r.error || '切换地点失败'); return; }
+        const loc = r.data.location || {};
+        this.locCity = loc.city || city;
+        this.weather = null;
+        this.overview.weather_days = 0;
         this.weatherBusy = false;
-        await this.refreshWeather();
-        this.toast('天气地点已设为 ' + r.data.location.city);
+        this.toast(`地点已设为 ${loc.city}（${Number(loc.lat).toFixed(2)}, ${Number(loc.lon).toFixed(2)}），正在同步当地天气…`);
+        await this.refreshWeather(false, true);
       } finally { this.weatherBusy = false; }
     },
     weatherText() {
@@ -964,9 +1076,14 @@ export function initMore() {
     },
     tierLabel(t) { return (TIER_META[t] || TIER_META.bronze).label; },
     badgeSvg(a) { return badgeSvg(a); },
-    runnerMood() { return (this.overview.runner && this.overview.runner.mood) || 'normal'; },
-    runnerOutfit() { return (this.overview.runner && this.overview.runner.outfit) || null; },
-    runnerSvg(p, cls) { return runnerSvgPx(Object.assign({}, p || {}, { mood: this.runnerMood(), outfit: this.runnerOutfit() }), cls); },
+    // 自定义形象与仪表盘状态分开：这里始终展示用户自定义的基础形象（+自选装扮/风格），不带健康状态动作
+    runnerMood() { return 'normal'; },
+    baseOutfit(p) { const o = p && p.outfit_pref; return o && o !== 'none' ? o : null; },
+    runnerOutfit() { return null; },
+    runnerSvg(p, cls) {
+      const px = p || {};
+      return runnerSvgPx(Object.assign({}, px, { mood: 'normal', outfit: this.baseOutfit(px) }), cls);
+    },
     routeSvg(points, cls) { return routeSvgPx(points, cls); },
 
     // ---------- tabs ----------
@@ -997,11 +1114,34 @@ export function initMore() {
         if (fresh) this.toast('🎉 新解锁 ' + fresh + ' 个成就！');
       } finally { this.achBusy = false; }
     },
+    openAch(a) { this.achDetail = a; },
+    openPb(c) { this.pbDetail = c; },
+    fmtUnlockTime(t) { if (!t) return '—'; try { const d = new Date(t); return d.toLocaleString(); } catch (e) { return String(t).slice(0, 16).replace('T', ' '); } },
+    pbDistanceFilters() {
+      if (!this.ach) return [];
+      const map = {};
+      for (const c of (this.ach.pb_cards || [])) {
+        const k = c.distance_key;
+        if (!map[k]) map[k] = { key: k, label: c.distance_label, count: 0 };
+        map[k].count++;
+      }
+      return Object.values(map);
+    },
+    pbFiltered() {
+      if (!this.ach) return [];
+      const cards = (this.ach.pb_cards || []).filter((c) => this.pbFilter === 'all' || c.distance_key === this.pbFilter);
+      return this.pbShowAll ? cards : cards.slice(0, 12);
+    },
     renderAchView() {
       if (!this.ach) { this.achFamilies = []; return; }
+      const q = (this.achQuery || '').trim().toLowerCase();
       const items = this.ach.achievements.filter((a) => {
         if (this.achCat !== '全部' && a.category !== this.achCat) return false;
         if (!this.achShowAll && !a.unlocked) return false;
+        if (q) {
+          const hay = [a.name, a.family, a.desc, a.condition, a.current_text, a.target_text].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
         return true;
       });
       const map = new Map();
@@ -1134,7 +1274,7 @@ export function initMore() {
       this.routeStats = r.data.stats || null;
       if ((r.data.newly_unlocked || []).length) this.toast('🗺 新解锁路线：' + r.data.newly_unlocked.join('、'));
     },
-    openRouteForm() { this.routeForm = { name: '', distance_km: '', description: '', activity_id: '', gpx_text: '', gpx_name: '' }; },
+    openRouteForm() { this.routeForm = { name: '', distance_km: '', description: '', gpx_text: '', gpx_name: '' }; },
     async pickGpx(ev) {
       const f = ev.target.files && ev.target.files[0];
       if (!f) return;
@@ -1148,7 +1288,7 @@ export function initMore() {
       this.routeBusy = true;
       try {
         const f = this.routeForm;
-        const payload = { name: f.name, description: f.description, activity_id: f.activity_id || null,
+        const payload = { name: f.name, description: f.description,
           gpx_text: f.gpx_text || null,
           distance_m: f.distance_km && !f.gpx_text ? Number(f.distance_km) * 1000 : null };
         const r = await tryCall('save_route', payload);
@@ -1276,33 +1416,38 @@ export function initMore() {
     },
     randomPixel() {
       const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+      const maybe = (p = 0.3) => Math.random() < p;
       this.ident.pixel = Object.assign({}, this.ident.pixel, {
-        gender: pick(['male', 'female']), skin: pick(['#fde0c8', '#f2c9a0', '#e8b98a', '#d99e6a', '#b97a4b', '#8d5524']),
+        gender: pick(['male', 'male', 'female']), skin: pick(['#fde0c8', '#f2c9a0', '#e8b98a', '#d99e6a', '#b97a4b', '#8d5524', '#5c3317']),
         body: pick(['slim', 'normal', 'athletic', 'strong', 'stocky']),
-        hair_style: pick(['short', 'buzz', 'medium', 'long', 'ponytail', 'bun', 'mohawk', 'bald']),
-        hair_color: pick(['#1f2937', '#3b2416', '#7c2d12', '#a16207', '#52525b', '#0f172a']),
-        expression: pick(['smile', 'happy', 'focus', 'cool', 'wink', 'surprised', 'sleepy', 'determined']),
-        top_type: pick(['singlet', 'tank', 'tshirt', 'crop', 'long_sleeve', 'jacket', 'hoodie']),
-        top_color: pick(['#e03131', '#2563eb', '#16a34a', '#f59e0b', '#9333ea', '#0ea5e9', '#f43f5e', '#111827']),
-        bib: Math.random() < 0.8,
+        hair_style: pick(['short', 'buzz', 'medium', 'long', 'ponytail', 'bun', 'mohawk', 'bald', 'afro', 'curly', 'twintails', 'braids', 'spiky', 'side_part', 'undercut']),
+        hair_color: pick(['#1f2937', '#3b2416', '#7c2d12', '#a16207', '#52525b', '#0f172a', '#dc2626', '#2563eb', '#f8fafc', '#ec4899']),
+        expression: pick(['smile', 'happy', 'laugh', 'focus', 'cool', 'wink', 'surprised', 'shocked', 'sleepy', 'determined', 'serious', 'sad', 'angry', 'blush', 'deadpan', 'smirk', 'star']),
+        top_type: pick(['singlet', 'tank', 'tshirt', 'crop', 'long_sleeve', 'jacket', 'hoodie', 'shirtless', 'sports_bra']),
+        top_color: pick(['#e03131', '#2563eb', '#16a34a', '#f59e0b', '#9333ea', '#0ea5e9', '#f43f5e', '#111827', '#f8fafc', '#14b8a6', '#f97316']),
+        bib: maybe(0.8),
         bottom_type: pick(['shorts', 'split_shorts', 'half_tights', 'tights', 'pants', 'skirt']),
-        bottom_color: pick(['#1f2937', '#111827', '#1d4ed8', '#7f1d1d', '#065f46', '#3f3f46']),
+        bottom_color: pick(['#1f2937', '#111827', '#1d4ed8', '#7f1d1d', '#065f46', '#3f3f46', '#f8fafc', '#db2777']),
         socks: pick(['white', 'black', 'red', 'striped', 'none']),
         shoes_type: pick(['carbon', 'daily', 'trail', 'track', 'racing']),
-        shoes_color: pick(['#22d3ee', '#f43f5e', '#facc15', '#f8fafc', '#22c55e', '#f97316']),
-        shoes_accent: pick(['#f8fafc', '#111827', '#fde047', '#22d3ee', '#f472b6']),
-        watch: pick(['garmin', 'coros', 'apple', 'polar', 'suunto', 'none']),
+        shoes_color: pick(['#22d3ee', '#f43f5e', '#facc15', '#f8fafc', '#22c55e', '#f97316', '#a855f7']),
+        shoes_accent: pick(['#f8fafc', '#111827', '#fde047', '#22d3ee', '#f472b6', '#f97316']),
+        watch: pick(['garmin', 'garmin', 'none']), watch_color: pick(['#0ea5e9', '#f97316', '#22c55e', '#ef4444', '#facc15', '#f8fafc', '#a855f7', '#111827']),
         headwear: pick(['none', 'none', 'cap', 'visor', 'beanie', 'headband']),
-        headwear_color: pick(['#111827', '#e03131', '#2563eb', '#16a34a', '#f59e0b', '#f8fafc']),
+        headwear_color: pick(['#111827', '#e03131', '#2563eb', '#16a34a', '#f59e0b', '#f8fafc', '#ec4899']),
         glasses_type: pick(['none', 'none', 'round', 'sunglasses', 'sports']),
         earphones: pick(['none', 'none', 'earbuds', 'headphones']),
-        beard: pick(['none', 'none', 'stubble', 'mustache', 'goatee', 'full']),
+        beard: pick(['none', 'none', 'none', 'stubble', 'mustache', 'goatee', 'full']),
         neckwear: pick(['none', 'none', 'buff', 'scarf']),
-        neckwear_color: pick(['#e03131', '#2563eb', '#f8fafc', '#111827', '#f59e0b']),
-        armband: Math.random() < 0.35, hydration_vest: Math.random() < 0.25,
-        running_belt: Math.random() < 0.35, gloves: Math.random() < 0.3,
-        knee_band: Math.random() < 0.3,
-        kenya_bracelet: Math.random() < 0.4,
+        neckwear_color: pick(['#e03131', '#2563eb', '#f8fafc', '#111827', '#f59e0b', '#16a34a']),
+        arm_sleeves: pick(['none', 'none', 'white', 'black', 'top', 'neon']),
+        armband: maybe(0.35), hydration_vest: maybe(0.25), running_belt: maybe(0.35), gloves: maybe(0.3),
+        knee_band: maybe(0.25), reflective_vest: maybe(0.2), headlamp: maybe(0.2), sash: maybe(0.15),
+        cape: maybe(0.15), tattoo: maybe(0.2), freckles: maybe(0.25), kenya_bracelet: maybe(0.4),
+        sash_color: pick(['#facc15', '#e03131', '#0ea5e9', '#f8fafc', '#22c55e']),
+        cape_color: pick(['#111827', '#7f1d1d', '#1d4ed8', '#facc15', '#9333ea']),
+        style_pack: pick(['none', 'none', 'elite', 'kipchoge', 'ekiden', 'national', 'trail', 'night', 'winter', 'summer', 'retro', 'street', 'champion', 'suit', 'track_club', 'hero', 'focus_mode', 'nike_elite', 'adidas_classic', 'asics_stable', 'on_cloud', 'lining_red', 'xtep_champ', 'brooks_retro', 'hoka_cloud', 'salomon_trail', 'mizuno_wave', 'nb_heritage', 'puma_speed']),
+        outfit_pref: pick(['none', 'none', 'none', 'christmas', 'spring', 'newyear', 'birthday', 'halloween', 'midautumn', 'dragonboat', 'nationalday', 'valentine', 'qixi']),
       });
     },
     openCropFromFile() {
@@ -1357,7 +1502,7 @@ export function initMore() {
             ctx.drawImage(im, 70, 90, 340, 340); ctx.restore();
           } catch (e) { /* ignore */ }
         } else {
-          const cells = runnerCellsPx(Object.assign({}, this.ident.pixel || {}, { mood: this.runnerMood(), outfit: this.runnerOutfit() }));
+          const cells = runnerCellsPx(Object.assign({}, this.ident.pixel || {}, { mood: 'normal', outfit: this.baseOutfit(this.ident.pixel) }));
           const sc = 8; const ox = 190, oy = 60;
           for (const [x, y, w, h, c] of cells) { ctx.fillStyle = c; ctx.fillRect(ox + x * sc, oy + y * sc, w * sc, h * sc); }
         }

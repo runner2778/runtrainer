@@ -109,38 +109,21 @@ def _activity_stats_for_routes() -> dict:
 
 
 def ensure_builtin_routes() -> None:
-    for key, name, dist, desc, shape, rule, val in BUILTIN_ROUTES:
-        if not more_repo.get_route_by_key(key):
-            more_repo.insert_route({
-                "key": key, "name": name, "distance_m": dist, "description": desc,
-                "points": _shape_points(shape), "builtin": True, "unlock_rule": rule,
-                "unlock_value": val})
+    """清理旧版虚构的内置路线：路线库只保留用户自己添加/GPX 导入的真实路线。"""
+    try:
+        more_repo.delete_builtin_routes()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def list_routes() -> dict:
     ensure_builtin_routes()
     stats = _activity_stats_for_routes()
-    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    newly = []
-    for r in more_repo.list_routes():
-        if r.get("unlocked_at"):
-            continue
-        rule = r.get("unlock_rule")
-        val = float(r.get("unlock_value") or 0)
-        ok = False
-        if rule == "max_single_km":
-            ok = stats["max_single_km"] >= val
-        elif rule == "month_km":
-            ok = stats["max_month_km"] >= val
-        elif rule == "total_km":
-            ok = stats["total_km"] >= val
-        if ok:
-            more_repo.update_route(r["id"], {"unlocked_at": now})
-            newly.append(r["name"])
-    routes = more_repo.list_routes()
+    routes = [r for r in more_repo.list_routes() if not r.get("builtin")]
     for r in routes:
-        r["unlocked"] = bool(r.get("unlocked_at"))
-    return {"routes": routes, "stats": stats, "newly_unlocked": newly}
+        r["unlocked"] = True
+    return {"routes": routes, "stats": stats, "newly_unlocked": []}
+
 
 
 def parse_gpx(text: str) -> dict:
@@ -189,7 +172,7 @@ def _haversine_m(lat1, lon1, lat2, lon2) -> float:
 
 
 def save_route(payload: dict) -> dict:
-    """新增自定义路线：支持 GPX 文本或前端传入的归一化点；也支持从某次活动生成。"""
+    """新增用户自己的路线：上传 GPX 轨迹，或只写文字路书（无轨迹不伪造地图）。"""
     name = (payload.get("name") or "").strip()
     if not name:
         raise ValueError("请填写路线名称")
@@ -200,29 +183,27 @@ def save_route(payload: dict) -> dict:
         points = g["points"]
         if not distance_m:
             distance_m = g["distance_m"]
-    elif not points and payload.get("activity_id"):
-        selected = activity_repo.get_activity(int(payload["activity_id"]))
-        if not selected:
-            raise ValueError("所选跑步记录不存在")
-        points = _seed_points(selected.get("id") or selected.get("name") or "run")
-        if not distance_m:
-            distance_m = selected.get("distance_m")
-        if not name:
-            name = selected.get("name") or "我的跑步路线"
-    if not points or len(points) < 2:
-        points = _seed_points(name)
-    if not distance_m or float(distance_m) <= 0:
-        raise ValueError("请填写路线距离（km 或 m）")
+    elif not points:
+        points = []
+        if payload.get("activity_id"):
+            # 现有活动采样未保存 GPS 经纬度——不生成虚假轨迹；只提示用户上传 GPX
+            raise ValueError("现有跑步记录没有保存 GPS 轨迹，无法生成真实路线；请上传 GPX 轨迹文件，或只填写路线名称/距离作为文字路书")
+    if distance_m is None or distance_m == "":
+        raise ValueError("请填写路线距离（km）")
     dist = float(distance_m)
     if dist < 100:  # 传的是 km
         dist *= 1000.0
+    if dist <= 0:
+        raise ValueError("路线距离需大于 0")
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     rid = more_repo.insert_route({
         "key": None, "name": name, "distance_m": round(dist, 1),
         "description": (payload.get("description") or "").strip() or None,
         "points": points, "builtin": False, "unlocked_at": now,
-        "source_activity_id": payload.get("activity_id")})
-    return {"id": rid, "name": name, "distance_m": round(dist, 1), "unlocked": True}
+        "source_activity_id": None})
+    return {"id": rid, "name": name, "distance_m": round(dist, 1), "unlocked": True,
+            "has_gpx": bool(points)}
+
 
 
 def delete_route(route_id: int) -> dict:
@@ -230,14 +211,14 @@ def delete_route(route_id: int) -> dict:
 
 
 def activity_route(activity_id: int) -> dict:
-    """为某次活动生成/返回路线（无 GPS 时给稳定示意线）。"""
+    """某次活动的路线：当前活动采样没有 GPS，如实返回空轨迹，不再生成虚假路线。"""
     a = activity_repo.get_activity(int(activity_id))
     if not a:
         raise ValueError("活动不存在")
     return {"activity_id": a["id"], "name": a.get("name") or "跑步路线",
-            "distance_m": a.get("distance_m") or 0,
-            "points": _seed_points(a.get("id") or a.get("name") or "run"),
-            "is_simulated": True}
+            "distance_m": a.get("distance_m") or 0, "points": [],
+            "is_simulated": False, "note": "该活动未保存 GPS 轨迹，可上传 GPX 路线文件"}
+
 
 
 # ==================== 跑者日记 ====================
@@ -417,12 +398,16 @@ DEFAULT_IDENTITY = {
         "bottom_type": "shorts", "bottom_color": "#1f2937",
         "socks": "white",
         "shoes_type": "carbon", "shoes_color": "#22d3ee", "shoes_accent": "#f8fafc",
-        "watch": "garmin",
+        "watch": "garmin", "watch_color": "#0ea5e9",
         "headwear": "none", "headwear_color": "#111827",
         "glasses_type": "none", "earphones": "none", "beard": "none",
         "neckwear": "none", "neckwear_color": "#e03131",
         "armband": False, "hydration_vest": False, "running_belt": False,
         "gloves": False, "knee_band": False,
+        "arm_sleeves": "none", "reflective_vest": False, "headlamp": False,
+        "sash": False, "sash_color": "#facc15", "cape": False, "cape_color": "#111827",
+        "tattoo": False, "freckles": False,
+        "style_pack": "none", "outfit_pref": "none",
         "cap": False, "glasses": False, "kenya_bracelet": False, "socks_toggle": True,
     },
 }
@@ -458,11 +443,15 @@ def save_identity(payload: dict) -> dict:
             record_event("custom_avatar")
     ident = _merge_dict(base, patch)
     px = ident.get("pixel") or {}
-    for key in ("skin", "top_color", "bottom_color", "shoes_color", "shoes_accent", "hair_color", "headwear_color", "neckwear_color"):
+    for key in ("skin", "top_color", "bottom_color", "shoes_color", "shoes_accent", "hair_color", "headwear_color", "neckwear_color", "watch_color", "sash_color", "cape_color"):
         if key in px and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(px.get(key) or "")):
             px[key] = DEFAULT_IDENTITY["pixel"][key]
     if px.get("kenya_bracelet"):
         record_event("kenya_bracelet")
+    if (px.get("style_pack") and px.get("style_pack") != "none") or (px.get("outfit_pref") and px.get("outfit_pref") != "none"):
+        record_event("style_pack")
+    if px.get("top_type") == "shirtless" and px.get("gender") == "male":
+        record_event("shirtless")
     more_repo.set_event("identity", ident)
     return {"saved": True, "identity": get_identity()}
 

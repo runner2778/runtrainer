@@ -188,6 +188,12 @@ def update_route(route_id: int, data: dict) -> None:
         conn.execute(f"UPDATE routes SET {', '.join(sets)} WHERE id = ?", tuple(vals))
 
 
+def delete_builtin_routes() -> int:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM routes WHERE builtin = 1")
+        return cur.rowcount
+
+
 def delete_route(route_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM routes WHERE id = ? AND builtin = 0", (route_id,))
@@ -301,6 +307,12 @@ def upsert_weather_rows(rows: list[dict]) -> int:
                  w.get("sunrise"), w.get("sunset"), w.get("source"), now))
             n += 1
     return n
+
+
+def clear_weather() -> None:
+    """清空天气缓存（切换城市时必须清掉旧地点缓存，否则日期齐全导致不重新拉取）。"""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM daily_weather")
 
 
 def get_weather(date_str: str) -> dict | None:

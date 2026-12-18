@@ -13,11 +13,11 @@ const HTML = `
       <div class="profile-avatar-row">
         <div class="profile-avatar-box" x-html="profileAvatarHtml()"></div>
         <div style="flex:1;min-width:0">
-          <div class="small"><b x-text="avatarState ? (avatarState.mood_label || '') : ''"></b>
-            <span class="badge soft" x-show="avatarState && avatarState.outfit" x-text="avatarState ? avatarState.outfit_label : ''"></span>
+          <div class="small"><b x-text="(avatarState && avatarState.nickname) || profile.nickname || '我的跑者形象'"></b>
+            <span class="badge soft">自定义形象头像</span>
           </div>
-          <div class="muted small" x-text="avatarState ? (avatarState.action + (avatarState.greeting ? ' · ' + avatarState.greeting : '')) : ''"></div>
-          <div class="muted small">这是你的像素跑者头像：会跟着健康状态做动作，节日/生日自动换装扮。<a href="#/more">去「更多」自定义造型</a></div>
+          <div class="muted small">这是你在「更多」里自定义的像素跑者形象（与仪表盘今日状态分开）。</div>
+          <div class="muted small">仪表盘会在此基础上叠加健康动作（黑眼圈/眯眼/精力充沛/PB 神采奕奕）与节日、生日装扮。<a href="#/more">去「更多」自定义造型</a></div>
         </div>
       </div>
       <div class="form-row"><label>昵称</label><input x-model="profile.nickname"></div>
@@ -526,7 +526,9 @@ export function initSettings() {
     profileAvatarHtml() {
       const s = this.avatarState;
       if (!s) return '';
-      return runnerSvg(Object.assign({}, s.pixel || {}, { mood: s.mood || 'normal', outfit: s.outfit || null }));
+      const px = s.pixel || {};
+      const pref = px.outfit_pref && px.outfit_pref !== 'none' ? px.outfit_pref : null;
+      return runnerSvg(Object.assign({}, px, { mood: 'normal', outfit: pref }));
     },
     // 切到设置页时刷新（同步状态/档案可能已变化；也兜底启动时 init 未跑成的情况）。
     // 编辑中（已解锁）不重跑 init：sync-done 会刷新所有页，重跑会把草稿静默

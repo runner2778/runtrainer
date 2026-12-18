@@ -6,6 +6,22 @@ from datetime import date, timedelta
 from ..db.repos import health_repo, more_repo, profile_repo
 from ..utils import dates as date_utils
 
+OUTFIT_META = {
+    "christmas": ("圣诞装扮", "圣诞快乐", ["圣诞帽", "红围巾"]),
+    "spring": ("春节喜庆装", "新春快乐", ["金边唐装", "红灯笼"]),
+    "newyear": ("元旦新年装", "新年快乐", ["新年快乐挂件", "红灯笼"]),
+    "birthday": ("生日限定装扮", "生日快乐！", ["生日蛋糕", "派对帽", "彩蛋与彩带"]),
+    "halloween": ("万圣搞怪装", "万圣节快乐", ["南瓜帽", "小披风"]),
+    "midautumn": ("中秋团圆装", "中秋快乐", ["圆月", "月饼", "兔耳"]),
+    "dragonboat": ("端午安康装", "端午安康", ["粽子", "五彩绳"]),
+    "nationalday": ("国庆红装", "国庆快乐", ["小国旗", "红围巾"]),
+    "valentine": ("情人节浪漫装", "情人节快乐", ["爱心挂件", "粉色头带"]),
+    "qixi": ("七夕浪漫装", "七夕快乐", ["爱心", "星河"]),
+    "lantern": ("元宵灯会装", "元宵快乐", ["花灯", "金色头带"]),
+    "children": ("六一童心装", "儿童节快乐", ["彩色风车"]),
+    "teacher": ("教师节感恩装", "教师节快乐", ["小花束"]),
+    "double11": ("双十一耐力装", "跑者节快乐", ["金色头带"]),
+}
 MOODS = {
     "radiant":     {"label": "PB 后神采奕奕", "action": "举臂欢呼 · 星星眼", "reason": "刚刷新了个人最好成绩"},
     "energetic":   {"label": "精力充沛", "action": "原地蹦跳 · 举臂", "reason": "睡眠与恢复指标不错"},
@@ -190,12 +206,21 @@ def get_state(today: date | None = None) -> dict:
         h = None
     pb = _pb_recent(today)
     mood = _mood_from_health(h, pb, today)
-    outfit = _outfit_for(today, profile) or {"outfit": None, "outfit_label": "", "greeting": "", "props": [], "is_birthday": False}
+    auto_outfit = _outfit_for(today, profile)
     try:
         from . import more_service
         ident = more_service.get_identity()
     except Exception:  # noqa: BLE001
         ident = {}
+    if auto_outfit:
+        outfit = auto_outfit
+    else:
+        pref = ((ident.get("pixel") or {}).get("outfit_pref")) or "none"
+        if pref and pref != "none":
+            label, greet, props = OUTFIT_META.get(pref, ("自定义装扮", "", []))
+            outfit = {"outfit": pref, "outfit_label": label, "greeting": greet, "props": props, "is_birthday": pref == "birthday"}
+        else:
+            outfit = {"outfit": None, "outfit_label": "", "greeting": "", "props": [], "is_birthday": False}
     return {
         "date": today.isoformat(),
         **mood,

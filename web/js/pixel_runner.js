@@ -83,10 +83,13 @@ export function runnerCells(p) {
     top_type: 'singlet', top_color: '#e03131', bib: true,
     bottom_type: 'shorts', bottom_color: '#1f2937',
     socks: 'white', shoes_type: 'carbon', shoes_color: '#22d3ee', shoes_accent: '#f8fafc',
-    watch: 'garmin', headwear: 'none', headwear_color: '#111827',
+    watch: 'garmin', watch_color: '#0ea5e9', headwear: 'none', headwear_color: '#111827',
     glasses_type: 'none', earphones: 'none', beard: 'none',
     neckwear: 'none', neckwear_color: '#e03131',
     armband: false, hydration_vest: false, running_belt: false, gloves: false, knee_band: false,
+    arm_sleeves: 'none', reflective_vest: false, headlamp: false,
+    sash: false, sash_color: '#facc15', cape: false, cape_color: '#111827',
+    tattoo: false, freckles: false, style_pack: 'none',
     kenya_bracelet: false, cap: false, glasses: false, mood: 'normal', outfit: null,
   }, p || {});
   const mood = px.mood || 'normal';
@@ -114,6 +117,18 @@ export function runnerCells(p) {
   const headwearC = px.headwear_color || px.top_color || '#111827';
   const glassesType = (px.glasses_type && px.glasses_type !== 'none') ? px.glasses_type : (px.glasses ? 'round' : 'none');
   const armsUp = mood === 'energetic' || mood === 'radiant';
+  const bareTop = topType === 'shirtless' || topType === 'sports_bra';
+  // 男女轮廓明显不同：男性宽肩直腰，女性窄肩收腰+髋部外扩
+  const torso = (y0, h, c) => {
+    if (female) {
+      add(x0 + 1, y0, tw - 2, Math.min(2, h), c);
+      add(x0 + 1, y0 + 2, tw - 2, Math.max(0, h - 4), c);
+      if (h >= 6) add(x0, y0 + h - 3, tw, 3, c); else add(x0 + 1, y0 + h - 2, tw - 2, 2, c);
+    } else {
+      add(x0 - 1, y0, tw + 2, 2, c);
+      add(x0, y0 + 2, tw, Math.max(0, h - 2), c);
+    }
+  };
 
   // ---------- 腿 / 下装 ----------
   const bw = tw - 1, bx0 = cx - Math.floor(bw / 2);
@@ -175,9 +190,20 @@ export function runnerCells(p) {
 
   // ---------- 躯干 / 上装 + 手臂 ----------
   const crop = topType === 'crop';
+  if (female) { add(bx0 - 1, 27, 1, 3, bottomC); add(bx0 + bw, 27, 1, 3, bottomC); }
   const torsoH = crop ? 9 : 13;
-  if (topType === 'singlet' || topType === 'tank') {
-    add(x0, topY, tw, torsoH, topC);
+  if (topType === 'shirtless' || topType === 'sports_bra') {
+    torso(topY, 13, skin);
+    add(cx - 3, topY + 2, 2, 1, '#00000022'); add(cx + 1, topY + 2, 2, 1, '#00000022');
+    add(cx - 2, topY + 7, 4, 1, '#00000022'); add(cx - 1, topY + 5, 2, 1, '#00000022');
+    if (topType === 'sports_bra') {
+      add(female ? x0 + 1 : x0, topY + 3, female ? tw - 2 : tw, 3, topC);
+      add(cx - 1, topY + 3, 2, 1, '#ffffff55');
+      add(x0 + 2, topY + 1, 1, 3, topC); add(x1 - 3, topY + 1, 1, 3, topC);
+    }
+    if (!armsUp) { add(x0 - 2, topY + 3, 2, 8, skin); add(x1, topY + 3, 2, 8, skin); }
+  } else if (topType === 'singlet' || topType === 'tank') {
+    torso(topY, torsoH, topC);
     if (!armsUp) {
       add(x0 - 1, topY, 1, topType === 'tank' ? 4 : 3, topC);
       add(x1, topY, 1, topType === 'tank' ? 4 : 3, topC);
@@ -186,7 +212,7 @@ export function runnerCells(p) {
     }
     if (crop) add(x0, topY + 9, tw, 4, skin);
   } else {
-    add(x0, topY, tw, torsoH, topC);
+    torso(topY, torsoH, topC);
     if (crop) add(x0, topY + 9, tw, 4, skin);
   }
   if (topType === 'hoodie') {
@@ -244,13 +270,13 @@ export function runnerCells(p) {
   }
   // 手腕手表 / 肯尼亚手环
   const wristY = topY + 11;
+  const wc = px.watch_color || '#0ea5e9';
+  const watchSide = (topType === 'singlet' || topType === 'tank' || bareTop) ? 1 : 0;
   if (px.watch !== 'none' && !armsUp) {
-    const wc = px.watch === 'garmin' ? '#0ea5e9' : px.watch === 'coros' ? '#f97316' : px.watch === 'apple' ? '#e5e7eb' : px.watch === 'polar' ? '#ef4444' : px.watch === 'suunto' ? '#22c55e' : '#111827';
-    add(x1 + (topType === 'singlet' || topType === 'tank' ? 1 : 0), wristY, 2, 2, '#111827');
-    add(x1 + (topType === 'singlet' || topType === 'tank' ? 1 : 0), wristY, 2, 1, wc);
+    add(x1 + watchSide, wristY, 2, 2, '#111827');
+    add(x1 + watchSide, wristY, 2, 1, wc);
   } else if (px.watch !== 'none' && armsUp) {
-    const wc = px.watch === 'garmin' ? '#0ea5e9' : px.watch === 'coros' ? '#f97316' : '#e5e7eb';
-    add(x1, 10, 2, 1, '#111827'); add(x1, 10, 2, 1, wc);
+    add(x1, 10, 2, 2, '#111827'); add(x1, 10, 2, 1, wc);
   }
   if (px.kenya_bracelet) {
     const kx = x0 - 2;
@@ -260,6 +286,34 @@ export function runnerCells(p) {
       add(kx, wristY, 2, 3, '#111827');
       add(kx, wristY, 2, 1, '#dc2626'); add(kx, wristY + 1, 2, 1, '#16a34a'); add(kx, wristY + 2, 2, 1, '#f8fafc');
     }
+  }
+  // 臂套 / 反光背心 / 绶带 / 披风 / 纹身 / 头灯等扩展装备
+  const sleevesC = px.arm_sleeves === 'white' ? '#f8fafc' : px.arm_sleeves === 'black' ? '#111827'
+    : px.arm_sleeves === 'neon' ? '#ccff00' : px.arm_sleeves === 'top' ? topC : null;
+  if (sleevesC) {
+    if (armsUp) { add(x0 - 2, 9, 2, 6, sleevesC); add(x1, 9, 2, 6, sleevesC); }
+    else { add(x0 - 2, topY + 6, 2, 5, sleevesC); add(x1, topY + 6, 2, 5, sleevesC); }
+  }
+  if (px.cape) {
+    const cc = px.cape_color || '#111827';
+    add(x0 - 3, topY + 1, 3, 14, cc); add(x1, topY + 1, 3, 14, cc);
+    add(x0 - 4, topY + 10, 2, 5, cc); add(x1 + 2, topY + 10, 2, 5, cc);
+  }
+  if (px.sash) {
+    const sc = px.sash_color || '#facc15';
+    for (let i = 0; i < 11; i++) {
+      const sx = x0 + Math.round(i * (tw - 2) / 11);
+      add(sx, topY + i + 1, 2, 1, sc);
+    }
+  }
+  if (px.reflective_vest) {
+    add(x0, topY + 2, tw, 1, '#fde047'); add(x0, topY + 8, tw, 1, '#e5e7eb');
+    add(x0 + 1, topY, 1, 12, '#f8fafc99'); add(x1 - 2, topY, 1, 12, '#f8fafc99');
+    add(cx - 2, topY + 4, 4, 3, '#fde047');
+  }
+  if (px.tattoo) {
+    add(x0 - 2, topY + 4, 2, 2, '#334155'); add(x0 - 1, topY + 5, 1, 1, '#0f172a');
+    if (bareTop) add(x0 + 1, topY + 1, 2, 1, '#334155');
   }
   // 颈套 / 围巾
   if (px.neckwear === 'buff') {
@@ -275,24 +329,47 @@ export function runnerCells(p) {
   add(cx - 2, 12, 4, 2, skin);
   const headX = cx - 5, headY = 4, headW = 10, headH = 9;
   add(headX, headY, headW, headH, skin);
-  // 后发（长发 / 马尾 / 丸子头）
-  if (hairStyle === 'long') add(headX - 2, headY, 2, 12, hairC), add(headX + headW, headY, 2, 12, hairC), add(headX - 1, headY + 8, 3, 4, hairC);
-  if (hairStyle === 'ponytail') { add(headX - 2, headY + 1, 2, 7, hairC); add(headX - 3, headY + 5, 2, 4, hairC); }
-  if (hairStyle === 'bun') add(headX + 3, headY - 4, 4, 3, hairC);
+  // 后发（各种发型，形状差异明显）
+  if (hairStyle === 'long') { add(headX - 2, headY, 2, 16, hairC); add(headX + headW, headY, 2, 16, hairC); add(headX - 1, headY + 8, 3, 7, hairC); }
+  if (hairStyle === 'ponytail') { add(headX - 2, headY + 1, 2, 8, hairC); add(headX - 4, headY + 6, 3, 5, hairC); add(headX - 3, headY + 10, 2, 3, hairC); }
+  if (hairStyle === 'bun') { add(headX + 3, headY - 5, 4, 3, hairC); add(headX + 4, headY - 6, 2, 1, hairC); }
+  if (hairStyle === 'twintails') { add(headX - 3, headY + 2, 2, 9, hairC); add(headX + headW + 1, headY + 2, 2, 9, hairC); add(headX - 4, headY + 8, 2, 3, hairC); add(headX + headW + 2, headY + 8, 2, 3, hairC); }
+  if (hairStyle === 'braids') { add(headX - 2, headY + 1, 2, 12, hairC); add(headX + headW, headY + 1, 2, 12, hairC); for (let i = 0; i < 5; i++) { add(headX - 2, headY + 3 + i * 2, 2, 1, '#00000033'); add(headX + headW, headY + 3 + i * 2, 2, 1, '#00000033'); } }
+  if (hairStyle === 'afro') { add(headX - 3, headY - 2, headW + 6, 5, hairC); add(headX - 2, headY + 3, 2, 4, hairC); add(headX + headW, headY + 3, 2, 4, hairC); }
+  if (hairStyle === 'curly') { add(headX - 1, headY - 2, 3, 2, hairC); add(headX + 2, headY - 3, 3, 2, hairC); add(headX + 5, headY - 3, 3, 2, hairC); add(headX + 8, headY - 2, 2, 2, hairC); }
   // 发顶
   if (hairStyle === 'bald') {
     add(headX + 1, headY, 1, 1, hairC); add(headX + headW - 2, headY, 1, 1, hairC);
+    add(headX + 3, headY - 1, 2, 1, '#ffffff33');
   } else if (hairStyle === 'buzz') {
     add(headX, headY - 1, headW, 1, hairC); add(headX, headY, 1, 1, hairC); add(headX + headW - 1, headY, 1, 1, hairC);
   } else if (hairStyle === 'mohawk') {
-    add(headX + 3, headY - 3, 4, 3, hairC); add(headX + 2, headY - 1, 6, 1, hairC);
+    add(headX + 3, headY - 4, 4, 3, hairC); add(headX + 4, headY - 5, 2, 1, hairC); add(headX + 2, headY - 1, 6, 1, hairC);
+  } else if (hairStyle === 'spiky') {
+    add(headX, headY - 1, headW, 2, hairC);
+    [1, 3, 5, 7].forEach((dx) => add(headX + dx, headY - 3, 2, 2, hairC));
+    add(headX - 1, headY, 1, 3, hairC); add(headX + headW, headY, 1, 3, hairC);
+  } else if (hairStyle === 'side_part') {
+    add(headX, headY - 1, headW, 2, hairC); add(headX + 2, headY - 2, headW - 2, 1, hairC);
+    add(headX - 1, headY, 1, 4, hairC); add(headX + headW - 1, headY + 1, 1, 2, hairC);
+  } else if (hairStyle === 'undercut') {
+    add(headX + 2, headY - 2, headW - 4, 2, hairC); add(headX + 1, headY - 1, headW - 2, 1, hairC);
+    add(headX, headY + 1, 1, 1, '#00000044'); add(headX + headW - 1, headY + 1, 1, 1, '#00000044');
+  } else if (hairStyle === 'afro') {
+    add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 4, hairC); add(headX + headW, headY, 1, 4, hairC);
+  } else if (hairStyle === 'curly') {
+    add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 5, hairC); add(headX + headW, headY, 1, 5, hairC);
+    add(headX + 1, headY - 1, 1, 1, '#ffffff22'); add(headX + 6, headY - 1, 1, 1, '#ffffff22');
+  } else if (hairStyle === 'twintails' || hairStyle === 'braids') {
+    add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 3, hairC); add(headX + headW, headY, 1, 3, hairC);
   } else if (hairStyle === 'medium') {
-    add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 6, hairC); add(headX + headW, headY, 1, 6, hairC);
+    add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 7, hairC); add(headX + headW, headY, 1, 7, hairC);
   } else if (hairStyle === 'long' || hairStyle === 'ponytail' || hairStyle === 'bun') {
     add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 4, hairC); add(headX + headW, headY, 1, 4, hairC);
   } else { // short
     add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 3, hairC); add(headX + headW, headY, 1, 3, hairC);
   }
+  if (px.freckles) { add(headX + 2, my - 1, 1, 1, '#b45309'); add(headX + 4, my, 1, 1, '#b45309'); add(headX + 7, my - 1, 1, 1, '#b45309'); }
   // 眉毛
   const browY = headY + 2;
   add(headX + 2, browY, 2, 1, hairC); add(headX + 6, browY, 2, 1, hairC);
@@ -302,15 +379,25 @@ export function runnerCells(p) {
   const ey = headY + 3;
   const my = headY + 6;
   if (mood === 'dark_circles') {
-    add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey, 2, 1, eyeC);
-    add(headX + 1, ey + 2, 3, 1, '#64748b'); add(headX + 6, ey + 2, 3, 1, '#64748b');
-    add(headX + 4, my + 1, 2, 2, '#9f1239');
-    add(4, 6, 1, 1, '#94a3b8'); add(5, 5, 1, 1, '#94a3b8'); add(6, 4, 1, 1, '#94a3b8'); add(7, 4, 2, 1, '#94a3b8');
+    // 黑眼圈：半睁死鱼眼 + 大片黑眼圈 + 哈欠 + 大 Zzz + 翘起的乱发
+    add(headX + 2, ey, 2, 1, '#0f172a'); add(headX + 6, ey, 2, 1, '#0f172a');
+    add(headX + 1, ey - 1, 2, 1, '#0f172a'); add(headX + 7, ey - 1, 2, 1, '#0f172a');
+    add(headX + 1, ey + 1, 4, 2, '#475569'); add(headX + 6, ey + 1, 4, 2, '#475569');
+    add(headX + 2, ey + 2, 1, 1, '#1e293b'); add(headX + 7, ey + 2, 1, 1, '#1e293b');
+    add(headX + 4, my + 1, 2, 3, '#7f1d1d'); add(headX + 4, my + 2, 2, 1, '#fb7185');
+    add(headX + 2, headY - 3, 2, 2, hairC); add(headX + headW - 3, headY - 2, 2, 2, hairC); // 翘发
+    add(3, 8, 2, 1, '#94a3b8'); add(4, 7, 1, 1, '#94a3b8'); add(5, 6, 2, 1, '#94a3b8');
+    add(7, 4, 2, 1, '#94a3b8'); add(8, 3, 2, 1, '#94a3b8'); add(10, 2, 2, 1, '#94a3b8');
+    add(24, 6, 1, 1, '#64748b'); add(26, 5, 1, 1, '#64748b'); add(28, 5, 1, 1, '#64748b');
   } else if (mood === 'tired') {
-    add(headX + 2, ey + 1, 2, 1, eyeC); add(headX + 6, ey + 1, 2, 1, eyeC);
-    add(headX + 3, my, 4, 1, '#9f1239'); add(headX + 3, my + 1, 1, 1, '#9f1239'); add(headX + 6, my + 1, 1, 1, '#9f1239');
-    add(headX + headW + 1, headY + 2, 1, 2, '#38bdf8'); add(headX + headW + 2, headY + 4, 1, 1, '#0ea5e9');
-    add(6, 20, 1, 2, '#38bdf8');
+    // 累得眯眼：>< 眯眼 + 大颗汗滴 + 喘气嘴角 + 抖动线
+    add(headX + 2, ey, 1, 1, eyeC); add(headX + 3, ey + 1, 1, 1, eyeC); add(headX + 2, ey + 2, 1, 1, eyeC);
+    add(headX + 7, ey, 1, 1, eyeC); add(headX + 6, ey + 1, 1, 1, eyeC); add(headX + 7, ey + 2, 1, 1, eyeC);
+    add(headX + 3, my, 4, 1, '#7f1d1d'); add(headX + 4, my + 1, 2, 2, '#7f1d1d'); add(headX + 4, my + 1, 2, 1, '#fb7185');
+    add(headX + headW + 1, headY + 1, 2, 3, '#38bdf8'); add(headX + headW + 1, headY + 4, 2, 2, '#0ea5e9');
+    add(headX - 3, headY + 1, 2, 3, '#38bdf8'); add(7, 22, 2, 3, '#38bdf8'); add(26, 26, 2, 2, '#0ea5e9');
+    add(2, 16, 1, 4, '#94a3b8'); add(29, 14, 1, 4, '#94a3b8');
+    add(x0 - 3, topY + 3, 1, 5, '#94a3b8'); add(x1 + 2, topY + 3, 1, 5, '#94a3b8'); // 手臂发抖
   } else if (mood === 'radiant') {
     add(headX + 2, ey - 1, 2, 2, '#fde047'); add(headX + 6, ey - 1, 2, 2, '#fde047');
     add(headX + 2, ey, 1, 1, '#1f2937'); add(headX + 7, ey, 1, 1, '#1f2937');
@@ -318,29 +405,72 @@ export function runnerCells(p) {
     add(headX + 1, my, 1, 1, '#fda4af'); add(headX + 8, my, 1, 1, '#fda4af');
     [[2,8,'#fde047'],[28,6,'#f472b6'],[3,30,'#38bdf8'],[29,28,'#fde047'],[1,20,'#f97316'],[30,18,'#22c55e'],[7,2,'#f472b6'],[24,2,'#38bdf8']].forEach(([x,y,c]) => add(x,y,2,2,c));
     add(cx - 2, topY + 9, 4, 1, '#facc15'); add(cx - 1, topY + 10, 2, 2, '#facc15');
+    add(cx - 4, topY + 1, 2, 1, '#fde047'); add(cx + 2, topY + 1, 2, 1, '#fde047');
+    add(0, 12, 2, 1, '#fde047'); add(30, 12, 2, 1, '#fde047'); add(0, 22, 2, 1, '#f472b6'); add(30, 22, 2, 1, '#38bdf8');
+    add(headX - 2, headY - 2, 2, 2, '#facc15'); add(headX + headW, headY - 2, 2, 2, '#facc15'); // 光环角
   } else if (mood === 'energetic') {
-    add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey, 2, 1, eyeC);
+    // 精力充沛：大眼睛高光 + 张嘴笑 + 举臂 + 四周星星/弹跳线
+    add(headX + 2, ey, 2, 2, eyeC); add(headX + 6, ey, 2, 2, eyeC);
     add(headX + 2, ey, 1, 1, '#ffffff'); add(headX + 6, ey, 1, 1, '#ffffff');
-    add(headX + 3, my, 1, 1, '#9f1239'); add(headX + 4, my + 1, 2, 1, '#9f1239'); add(headX + 6, my, 1, 1, '#9f1239');
+    add(headX + 1, ey + 1, 1, 1, '#ffffff'); add(headX + 8, ey + 1, 1, 1, '#ffffff');
+    add(headX + 3, my, 4, 2, '#7f1d1d'); add(headX + 4, my + 1, 2, 1, '#fb7185');
     add(headX + 1, my, 1, 1, '#fda4af'); add(headX + 8, my, 1, 1, '#fda4af');
-    [[2,9,'#fde047'],[28,7,'#fde047'],[4,24,'#22c55e'],[27,23,'#38bdf8']].forEach(([x,y,c]) => add(x,y,2,2,c));
+    [[2,9,'#fde047'],[28,7,'#fde047'],[4,24,'#22c55e'],[27,23,'#38bdf8'],[1,16,'#f472b6'],[30,14,'#fde047']].forEach(([x,y,c]) => add(x,y,2,2,c));
+    add(0, 26, 2, 1, '#94a3b8'); add(29, 24, 2, 1, '#94a3b8'); add(0, 34, 2, 1, '#94a3b8'); add(29, 32, 2, 1, '#94a3b8');
+    add(headX + 4, headY - 4, 2, 2, '#facc15'); add(headX + 2, headY - 2, 1, 1, '#facc15'); add(headX + 7, headY - 2, 1, 1, '#facc15'); // 小皇冠感
   } else {
-    // 平平无奇：使用自定义表情（支持更多表情）
+    // 平平无奇：使用自定义表情（16 种明显不同的五官组合）
     const expr = px.expression || 'smile';
+    const lipC = female ? '#e11d48' : '#9f1239';
     if (expr === 'wink') {
-      add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey + 1, 2, 1, eyeC);
-      add(headX + 3, my, 1, 1, '#9f1239'); add(headX + 4, my + 1, 2, 1, '#9f1239'); add(headX + 6, my, 1, 1, '#9f1239');
+      add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey + 1, 2, 1, eyeC); add(headX + 7, ey, 1, 1, eyeC);
+      add(headX + 3, my, 1, 1, lipC); add(headX + 4, my + 1, 2, 1, lipC); add(headX + 6, my, 1, 1, lipC);
     } else if (expr === 'surprised') {
       add(headX + 2, ey - 1, 2, 2, eyeC); add(headX + 6, ey - 1, 2, 2, eyeC);
-      add(headX + 4, my, 2, 2, '#9f1239');
+      add(headX + 2, ey - 1, 1, 1, '#ffffff'); add(headX + 6, ey - 1, 1, 1, '#ffffff');
+      add(headX + 4, my, 2, 2, lipC);
+    } else if (expr === 'shocked') {
+      add(headX + 1, ey - 2, 3, 3, '#ffffff'); add(headX + 6, ey - 2, 3, 3, '#ffffff');
+      add(headX + 2, ey - 1, 1, 1, eyeC); add(headX + 7, ey - 1, 1, 1, eyeC);
+      add(headX + 4, my, 2, 3, '#111827'); add(headX + 4, my + 1, 2, 1, '#ef4444');
     } else if (expr === 'sleepy') {
       add(headX + 2, ey + 1, 2, 1, eyeC); add(headX + 6, ey + 1, 2, 1, eyeC);
-      add(headX + 4, my + 1, 2, 1, '#9f1239');
-    } else if (expr === 'determined') {
-      add(headX + 1, browY, 3, 1, hairC); add(headX + 6, browY, 3, 1, hairC);
+      add(headX + 4, my + 1, 2, 1, lipC);
+    } else if (expr === 'determined' || expr === 'serious' || expr === 'angry') {
+      const ang = expr === 'angry';
+      add(headX + 1, browY + (ang ? 1 : 0), 3, 1, hairC); add(headX + 6, browY + (ang ? 1 : 0), 3, 1, hairC);
+      if (ang) { add(headX + 2, browY, 2, 1, hairC); add(headX + 6, browY, 2, 1, hairC); }
       add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey, 2, 1, eyeC);
-      add(headX + 3, my + 1, 4, 1, '#9f1239');
-    } else {
+      if (ang) { add(headX + 3, my + 1, 4, 1, lipC); add(headX + 3, my + 2, 1, 1, lipC); add(headX + 6, my + 2, 1, 1, lipC); }
+      else { add(headX + 3, my + 1, 4, 1, lipC); }
+    } else if (expr === 'laugh') {
+      add(headX + 2, ey, 1, 1, eyeC); add(headX + 3, ey - 1, 1, 1, eyeC);
+      add(headX + 6, ey - 1, 1, 1, eyeC); add(headX + 7, ey, 1, 1, eyeC);
+      add(headX + 3, my, 4, 2, '#7f1d1d'); add(headX + 4, my + 1, 2, 1, '#fb7185');
+    } else if (expr === 'star') {
+      add(headX + 2, ey - 1, 2, 2, '#fde047'); add(headX + 6, ey - 1, 2, 2, '#fde047');
+      add(headX + 2, ey, 1, 1, '#111827'); add(headX + 7, ey, 1, 1, '#111827');
+      add(headX + 3, my, 1, 1, lipC); add(headX + 4, my + 1, 2, 1, lipC); add(headX + 6, my, 1, 1, lipC);
+    } else if (expr === 'sad') {
+      add(headX + 1, ey + 1, 1, 1, eyeC); add(headX + 2, ey, 2, 1, eyeC);
+      add(headX + 6, ey, 2, 1, eyeC); add(headX + 8, ey + 1, 1, 1, eyeC);
+      add(headX + 3, my + 2, 4, 1, lipC); add(headX + 3, my + 1, 1, 1, lipC); add(headX + 6, my + 1, 1, 1, lipC);
+      add(headX + 8, ey + 2, 1, 2, '#38bdf8'); // 泪滴
+    } else if (expr === 'blush') {
+      add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey, 2, 1, eyeC);
+      add(headX + 1, my, 2, 1, '#fb7185'); add(headX + 7, my, 2, 1, '#fb7185');
+      add(headX + 4, my, 2, 1, lipC);
+    } else if (expr === 'deadpan') {
+      add(headX + 2, ey + 1, 2, 1, eyeC); add(headX + 6, ey + 1, 2, 1, eyeC);
+      add(headX + 3, my + 1, 4, 1, lipC);
+    } else if (expr === 'smirk') {
+      add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey, 2, 1, eyeC);
+      add(headX + 4, my + 1, 3, 1, lipC); add(headX + 7, my, 1, 1, lipC);
+    } else if (expr === 'cool') {
+      add(headX + 1, ey - 1, 3, 2, '#111827'); add(headX + 6, ey - 1, 3, 2, '#111827');
+      add(headX + 4, ey, 2, 1, '#111827');
+      add(headX + 3, my + 1, 4, 1, lipC);
+    } else { // smile / happy / focus
       add(headX + 2, ey, 2, 1, eyeC); add(headX + 6, ey, 2, 1, eyeC);
       if (expr === 'happy') {
         add(headX + 2, ey - 1, 2, 1, eyeC); add(headX + 6, ey - 1, 2, 1, eyeC);
@@ -348,14 +478,13 @@ export function runnerCells(p) {
         add(headX + 2, ey - 1, 2, 1, hairC); add(headX + 6, ey - 1, 2, 1, hairC);
       }
       if (expr === 'smile' || expr === 'happy') {
-        add(headX + 3, my, 1, 1, '#9f1239'); add(headX + 4, my + 1, 2, 1, '#9f1239'); add(headX + 6, my, 1, 1, '#9f1239');
-      } else if (expr === 'cool') {
-        add(headX + 3, my + 1, 4, 1, '#111827');
+        add(headX + 3, my, 1, 1, lipC); add(headX + 4, my + 1, 2, 1, lipC); add(headX + 6, my, 1, 1, lipC);
       } else {
-        add(headX + 3, my + 1, 4, 1, '#9f1239');
+        add(headX + 3, my + 1, 4, 1, lipC);
       }
-      add(headX + 1, my, 1, 1, '#fda4af'); add(headX + 8, my, 1, 1, '#fda4af');
     }
+    add(headX + 1, my, 1, 1, '#fda4af'); add(headX + 8, my, 1, 1, '#fda4af');
+    if (female) { add(headX + 1, ey - 1, 1, 1, eyeC); add(headX + 8, ey - 1, 1, 1, eyeC); add(headX + 3, my + 1, 1, 1, '#e11d48'); }
   }
   // 胡须
   if (px.beard === 'stubble') {
@@ -402,6 +531,99 @@ export function runnerCells(p) {
     add(headX, headY, headW, 1, headwearC);
   }
 
+  if (px.headlamp) {
+    add(headX, headY, headW, 1, '#111827');
+    add(cx - 1, headY - 1, 3, 2, '#facc15');
+    add(cx + 2, headY - 1, 7, 1, '#fef08a66');
+  }
+  // ---------- 运动风格 / 精英装扮（可自定义 style_pack，与节日装扮叠加） ----------
+  const stylePack = px.style_pack || 'none';
+  if (stylePack !== 'none') {
+    if (stylePack === 'elite') {
+      add(x0, topY, 2, 2, '#facc15'); add(x1 - 2, topY, 2, 2, '#facc15');
+      add(cx - 1, topY + 2, 2, 1, '#fde047');
+      add(x0 - 2, topY + 6, 2, 5, '#f8fafc'); add(x1, topY + 6, 2, 5, '#f8fafc');
+      add(headX, ey - 1, headW, 2, '#0ea5e9'); add(headX + 1, ey, 3, 1, '#111827'); add(headX + 6, ey, 3, 1, '#111827');
+    } else if (stylePack === 'kipchoge') {
+      add(headX, headY, headW, 1, '#f8fafc'); add(cx - 4, topY + 3, 8, 1, '#f97316');
+      add(cx - 4, topY + 4, 8, 1, '#fde047');
+      add(x0 - 2, topY + 11, 2, 2, '#dc2626'); add(x0 - 2, topY + 12, 2, 1, '#16a34a'); add(x0 - 2, topY + 13, 2, 1, '#f8fafc');
+      add(x0 - 1, topY + 1, 2, 1, '#f97316');
+    } else if (stylePack === 'ekiden') {
+      const sc = px.sash_color || '#facc15';
+      for (let i = 0; i < 12; i++) add(x0 + Math.round(i * (tw - 2) / 12), topY + i, 2, 1, sc);
+      add(headX, headY, headW, 1, '#f8fafc'); add(x0 - 2, topY + 11, 2, 2, '#f8fafc');
+    } else if (stylePack === 'national') {
+      add(x0, topY, tw, 2, '#dc2626'); add(x0, topY + 2, tw, 1, '#facc15');
+      add(x1 - 5, topY + 4, 3, 2, '#dc2626'); add(x1 - 4, topY + 4, 1, 1, '#fde047');
+    } else if (stylePack === 'trail') {
+      add(x0 - 1, topY, 2, 11, '#334155'); add(x1 - 1, topY, 2, 11, '#334155');
+      add(cx - 3, 11, 6, 2, '#f97316'); add(x0, topY + 9, tw, 1, '#475569');
+      add(cx - 1, topY + 3, 2, 5, '#f8fafc'); add(cx - 1, topY + 3, 2, 1, '#f97316');
+    } else if (stylePack === 'night') {
+      add(x0, topY + 4, tw, 1, '#ccff00'); add(x0, topY + 9, tw, 1, '#22d3ee');
+      add(x0 - 2, topY + 4, 2, 1, '#ccff00'); add(x1, topY + 4, 2, 1, '#ccff00');
+      add(headX, headY, headW, 1, '#111827'); add(cx - 1, headY - 1, 3, 1, '#fef08a');
+    } else if (stylePack === 'winter') {
+      add(cx - 5, 11, 10, 3, '#2563eb'); add(cx + 2, 13, 2, 5, '#2563eb'); add(cx - 5, 12, 10, 1, '#f8fafc');
+      add(headX, headY - 2, headW, 3, '#1d4ed8'); add(headX + 3, headY - 4, 4, 2, '#1d4ed8'); add(headX + 4, headY - 5, 2, 1, '#f8fafc');
+      add(x0 - 2, topY + 10, 2, 2, '#f8fafc'); add(x1, topY + 10, 2, 2, '#f8fafc');
+    } else if (stylePack === 'summer') {
+      add(headX, headY, headW, 1, '#22d3ee'); add(headX + headW, headY, 3, 1, '#22d3ee');
+      add(x0 - 2, topY + 11, 2, 1, '#fde047'); add(x1, topY + 11, 2, 1, '#fde047');
+    } else if (stylePack === 'retro') {
+      add(headX, headY, headW, 1, '#dc2626'); add(bx0 + 1, 41, 3, 1, '#dc2626'); add(bx0 + bw - 4, 41, 3, 1, '#dc2626');
+      add(bx0 + 1, 40, 3, 1, '#facc15'); add(bx0 + bw - 4, 40, 3, 1, '#facc15');
+      add(x0, topY + 1, 2, 1, '#f8fafc'); add(x1 - 2, topY + 1, 2, 1, '#f8fafc');
+    } else if (stylePack === 'street') {
+      add(x0 - 2, topY - 2, tw + 4, 3, topC); add(x0 + 2, topY + 2, 1, 5, '#f8fafc'); add(x1 - 3, topY + 2, 1, 5, '#f8fafc');
+      add(headX + 1, ey - 1, 3, 2, '#111827'); add(headX + 6, ey - 1, 3, 2, '#111827');
+    } else if (stylePack === 'champion') {
+      add(headX + 2, headY - 3, 6, 1, '#facc15'); add(headX + 3, headY - 4, 4, 1, '#fde047'); add(headX + 4, headY - 5, 2, 1, '#fef08a');
+      add(cx - 2, topY + 8, 4, 1, '#facc15'); add(cx - 1, topY + 9, 2, 2, '#facc15');
+      [[2,8,'#fde047'],[28,6,'#f472b6'],[1,20,'#38bdf8'],[30,18,'#fde047']].forEach(([x,y,c]) => add(x,y,2,2,c));
+    } else if (stylePack === 'suit') {
+      add(cx - 2, topY, 4, 2, '#f8fafc'); add(cx - 1, topY + 1, 2, 4, '#dc2626');
+      add(cx, topY + 5, 1, 7, '#111827'); add(x0, topY + 12, tw, 1, '#111827');
+    } else if (stylePack === 'track_club') {
+      add(x0, topY + 1, tw, 2, '#f8fafc'); add(cx - 2, topY + 1, 4, 1, topC);
+      add(headX, headY, headW, 1, topC); add(x0 - 2, topY + 6, 2, 2, '#f8fafc'); add(x1, topY + 6, 2, 2, '#f8fafc');
+    } else if (stylePack === 'hero') {
+      add(x0 - 2, topY - 1, tw + 4, 2, '#facc15'); add(cx - 4, topY + 4, 8, 1, '#facc15');
+      add(cx - 2, topY + 2, 4, 2, '#f8fafc'); add(cx - 1, topY + 2, 2, 1, '#e03131');
+      add(2, 9, 2, 2, '#fde047'); add(28, 8, 2, 2, '#38bdf8');
+    } else if (stylePack === 'focus_mode') {
+      add(headX, headY, headW, 1, '#111827'); add(x0, topY + 3, tw, 1, '#22d3ee');
+      add(x0 - 2, topY + 9, 2, 3, '#111827'); add(x1, topY + 9, 2, 3, '#111827');
+    }
+  }
+  const SP_TABLE = {
+    nike_elite: ['#ccff00', '#111827', '#f8fafc'],
+    adidas_classic: ['#f8fafc', '#111827', '#ef4444'],
+    asics_stable: ['#2563eb', '#93c5fd', '#f8fafc'],
+    on_cloud: ['#f8fafc', '#111827', '#d1d5db'],
+    lining_red: ['#dc2626', '#facc15', '#fef08a'],
+    xtep_champ: ['#f472b6', '#facc15', '#111827'],
+    brooks_retro: ['#1d4ed8', '#facc15', '#f8fafc'],
+    hoka_cloud: ['#67e8f9', '#f9a8d4', '#f8fafc'],
+    salomon_trail: ['#dc2626', '#111827', '#f8fafc'],
+    mizuno_wave: ['#1e3a8a', '#f8fafc', '#60a5fa'],
+    nb_heritage: ['#1e3a8a', '#dc2626', '#f8fafc'],
+    puma_speed: ['#ef4444', '#111827', '#facc15'],
+  };
+  const spc = SP_TABLE[stylePack];
+  if (spc) {
+    const [c1, c2, c3] = spc;
+    add(x0 - 1, topY, 2, 3, c1); add(x1 - 1, topY, 2, 3, c1);
+    add(x0, topY + 4, tw, 1, c1); add(x0, topY + 9, tw, 1, c2);
+    add(x0, topY + 1, tw, 1, c2);
+    add(cx - 2, topY + 6, 4, 2, c3); add(cx - 1, topY + 6, 2, 1, c2);
+    if (headwear === 'none' && outfit !== 'christmas' && outfit !== 'spring' && outfit !== 'birthday') {
+      add(headX, headY, headW, 1, c1); add(headX + headW, headY, 3, 1, c1);
+    }
+    add(x0 - 2, topY + 8, 2, 2, c1); add(x1, topY + 8, 2, 2, c1);
+    add(bx0, 44, 4, 1, c1); add(bx0 + bw - 3, 44, 4, 1, c1);
+  }
   // ---------- 节日 / 生日装扮（叠加在动作与表情之上，不覆盖动作） ----------
   if (outfit === 'christmas') {
     add(headX - 1, headY - 3, headW + 1, 2, '#dc2626');

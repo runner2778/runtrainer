@@ -32,8 +32,9 @@ const HTML = `
 
   <!-- 像素跑者主体：健康/恢复/PB 决定动作与表情，节日/生日装扮叠加在动作之上 -->
   <template x-if="d.runner">
-    <div class="card dash-runner-card">
+    <div class="card dash-runner-card" :class="'state-' + d.runner.mood">
       <div class="dash-runner-stage">
+        <div class="dash-mood-emoji" x-text="moodEmoji(d.runner.mood)"></div>
         <div class="dash-runner-svg" x-html="runnerAvatarHtml()"></div>
         <span class="dash-runner-stage-label" x-text="d.runner.mood_label"></span>
       </div>
@@ -380,6 +381,9 @@ export function initDashboard() {
       const r = this.d && this.d.runner;
       if (!r) return '';
       return runnerSvg(Object.assign({}, r.pixel || {}, { mood: r.mood || 'normal', outfit: r.outfit || null }));
+    },
+    moodEmoji(m) {
+      return ({ radiant: '🌟', energetic: '⚡', tired: '😵', dark_circles: '🌙', normal: '🙂' })[m] || '🙂';
     },
     async shown() {
       const el = document.getElementById('page-dashboard');
