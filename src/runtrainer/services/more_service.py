@@ -426,6 +426,12 @@ def _merge_dict(base: dict, patch: dict) -> dict:
 def get_identity() -> dict:
     cur = more_repo.get_event("identity")
     ident = _merge_dict(DEFAULT_IDENTITY, cur if isinstance(cur, dict) else {})
+    px = ident.get("pixel") or {}
+    if px.get("watch") not in ("garmin", "none"):
+        px["watch"] = "garmin"
+    if not px.get("watch_color"):
+        px["watch_color"] = "#0ea5e9"
+    ident["pixel"] = px
     ident["events"] = {k.replace("event:", ""): v for k, v in more_repo.list_events("event:").items()}
     return ident
 

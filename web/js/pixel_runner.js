@@ -109,6 +109,7 @@ export function runnerCells(p) {
   const hairC = px.hair_color || (female ? '#3b2416' : '#1f2937');
   const hairStyle = px.hair_style || 'short';
   const topType = px.top_type || 'singlet';
+  const drawTop = (female && topType === 'shirtless') ? 'sports_bra' : topType;
   const bottomType = px.bottom_type || 'shorts';
   const sockType = px.socks === 'none' ? 'none' : (px.socks || 'white');
   const shoesType = px.shoes_type || 'carbon';
@@ -121,12 +122,14 @@ export function runnerCells(p) {
   // 男女轮廓明显不同：男性宽肩直腰，女性窄肩收腰+髋部外扩
   const torso = (y0, h, c) => {
     if (female) {
-      add(x0 + 1, y0, tw - 2, Math.min(2, h), c);
-      add(x0 + 1, y0 + 2, tw - 2, Math.max(0, h - 4), c);
+      // 女性：窄肩 + 明显收腰 + 髋部外扩
+      add(x0 + 2, y0, Math.max(1, tw - 4), Math.min(2, h), c);
+      add(x0 + 1, y0 + 2, Math.max(1, tw - 2), Math.max(0, h - 5), c);
       if (h >= 6) add(x0, y0 + h - 3, tw, 3, c); else add(x0 + 1, y0 + h - 2, tw - 2, 2, c);
     } else {
-      add(x0 - 1, y0, tw + 2, 2, c);
-      add(x0, y0 + 2, tw, Math.max(0, h - 2), c);
+      // 男性：宽肩直筒倒三角
+      add(x0 - 1, y0, tw + 2, 3, c);
+      add(x0, y0 + 3, tw, Math.max(0, h - 3), c);
     }
   };
 
@@ -192,17 +195,17 @@ export function runnerCells(p) {
   const crop = topType === 'crop';
   if (female) { add(bx0 - 1, 27, 1, 3, bottomC); add(bx0 + bw, 27, 1, 3, bottomC); }
   const torsoH = crop ? 9 : 13;
-  if (topType === 'shirtless' || topType === 'sports_bra') {
+  if (drawTop === 'shirtless' || drawTop === 'sports_bra') {
     torso(topY, 13, skin);
     add(cx - 3, topY + 2, 2, 1, '#00000022'); add(cx + 1, topY + 2, 2, 1, '#00000022');
     add(cx - 2, topY + 7, 4, 1, '#00000022'); add(cx - 1, topY + 5, 2, 1, '#00000022');
-    if (topType === 'sports_bra') {
+    if (drawTop === 'sports_bra') {
       add(female ? x0 + 1 : x0, topY + 3, female ? tw - 2 : tw, 3, topC);
       add(cx - 1, topY + 3, 2, 1, '#ffffff55');
-      add(x0 + 2, topY + 1, 1, 3, topC); add(x1 - 3, topY + 1, 1, 3, topC);
+      add(female ? x0 + 2 : x0 + 2, topY + 1, 1, 3, topC); add(x1 - 3, topY + 1, 1, 3, topC);
     }
     if (!armsUp) { add(x0 - 2, topY + 3, 2, 8, skin); add(x1, topY + 3, 2, 8, skin); }
-  } else if (topType === 'singlet' || topType === 'tank') {
+  } else if (drawTop === 'singlet' || drawTop === 'tank') {
     torso(topY, torsoH, topC);
     if (!armsUp) {
       add(x0 - 1, topY, 1, topType === 'tank' ? 4 : 3, topC);
@@ -369,7 +372,7 @@ export function runnerCells(p) {
   } else { // short
     add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 3, hairC); add(headX + headW, headY, 1, 3, hairC);
   }
-  if (px.freckles) { add(headX + 2, my - 1, 1, 1, '#b45309'); add(headX + 4, my, 1, 1, '#b45309'); add(headX + 7, my - 1, 1, 1, '#b45309'); }
+  if (px.freckles) { add(headX + 2, headY + 5, 1, 1, '#b45309'); add(headX + 4, headY + 6, 1, 1, '#b45309'); add(headX + 7, headY + 5, 1, 1, '#b45309'); }
   // 眉毛
   const browY = headY + 2;
   add(headX + 2, browY, 2, 1, hairC); add(headX + 6, browY, 2, 1, hairC);

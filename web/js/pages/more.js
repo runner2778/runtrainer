@@ -253,7 +253,7 @@ const HTML = `
   </div>
 
   <!-- 天气条 -->
-  <div class="card more-weather-card" x-show="tab!=='pace' && tab!=='id'">
+  <div class="card more-weather-card">
     <div class="flex" style="flex-wrap:wrap;gap:10px;align-items:center">
       <span class="more-weather-ico" x-text="weatherEmoji()"></span>
       <div style="flex:1;min-width:200px">
@@ -304,7 +304,7 @@ const HTML = `
                 <span class="badge soft" x-text="fam.unlocked + '/' + fam.items.length"></span>
               </div>
               <div class="more-badge-grid">
-                <template x-for="a in fam.items" :key="a.id">
+                <template x-for="a in (fam.items || [])" :key="a.id">
                   <div class="more-ach-card" :class="[a.tier, {locked: !a.unlocked}]" @click="openAch(a)" :title="'点击查看详情：' + a.name">
                     <div class="more-badge-wrap" x-html="badgeSvg(a)"></div>
                     <div class="more-ach-name" x-text="a.name"></div>
@@ -412,7 +412,7 @@ const HTML = `
         <button class="btn primary" @click="openDiary()">✍️ 写日记</button>
       </div>
       <div class="more-diary-grid">
-        <template x-for="d in diaries" :key="d.id">
+        <template x-for="d in (diaries || [])" :key="d.id">
           <div class="more-diary-card" :class="{'has-bg': !!d.bg_image}" :style="d.bg_image ? ('background-image:linear-gradient(rgba(10,10,14,.55),rgba(10,10,14,.7)),url(&quot;' + d.bg_image + '&quot;)') : ''">
             <div class="more-diary-head">
               <b x-text="d.title || '训练日记'"></b>
@@ -451,7 +451,7 @@ const HTML = `
                 <label>关联跑步记录（可不选）</label>
                 <select x-model="diaryForm.activity_id" @change="onDiaryActivity()">
                   <option value="">不关联活动</option>
-                  <template x-for="a in opts.activities" :key="a.id">
+                  <template x-for="a in (opts.activities || [])" :key="a.id">
                     <option :value="String(a.id)" x-text="a.date + ' · ' + a.name + ' · ' + (a.distance_m ? (a.distance_m/1000).toFixed(2) + 'km' : '')"></option>
                   </template>
                 </select>
@@ -467,7 +467,7 @@ const HTML = `
               <div class="form-row">
                 <label>自我评价（1–5 星）</label>
                 <div class="more-star-pick">
-                  <template x-for="n in 5" :key="n"><button class="btn small" :class="{primary: diaryForm.rating == n}" @click="diaryForm.rating = n" x-text="n + '★'"></button></template>
+                  <template x-for="n in 5" :key="n"><button class="btn small" :class="{primary: diaryForm && diaryForm.rating == n}" @click="diaryForm && (diaryForm.rating = n)" x-text="n + '★'"></button></template>
                 </div>
               </div>
             </div>
@@ -488,7 +488,7 @@ const HTML = `
                 <label>插入跑步路线</label>
                 <select x-model="diaryForm.route_id">
                   <option value="">不插入路线</option>
-                  <template x-for="r in opts.routes" :key="r.id">
+                  <template x-for="r in (opts.routes || [])" :key="r.id">
                     <option :value="String(r.id)" x-text="'🗺 ' + r.name + ' · ' + (r.distance_m/1000).toFixed(1) + 'km' + ((r.points && r.points.length) ? '（GPX）' : '（文字路书）')"></option>
                   </template>
                 </select>
@@ -497,7 +497,7 @@ const HTML = `
                 <label>本次跑鞋（可选）</label>
                 <select x-model="diaryForm.gear_id">
                   <option value="">不关联跑鞋</option>
-                  <template x-for="g in opts.gear" :key="g.id"><option :value="String(g.id)" x-text="g.name + (g.brand ? (' · ' + g.brand) : '')"></option></template>
+                  <template x-for="g in (opts.gear || [])" :key="g.id"><option :value="String(g.id)" x-text="g.name + (g.brand ? (' · ' + g.brand) : '')"></option></template>
                 </select>
               </div>
               <div class="form-row">
@@ -535,7 +535,7 @@ const HTML = `
             <button class="btn small primary" @click="openRouteForm()">＋ 添加路线</button>
           </div>
           <div class="more-route-grid" x-show="routes.length">
-            <template x-for="r in routes" :key="r.id">
+            <template x-for="r in (routes || [])" :key="r.id">
               <div class="more-route-card">
                 <div class="more-route-map">
                   <template x-if="r.points && r.points.length"><div x-html="routeSvg(r.points)"></div></template>
@@ -596,7 +596,7 @@ const HTML = `
         <button class="btn primary" @click="openGear()">＋ 添加跑鞋</button>
       </div>
       <div class="more-gear-grid">
-        <template x-for="g in gear" :key="g.id">
+        <template x-for="g in (gear || [])" :key="g.id">
           <div class="card more-gear-card">
             <div class="more-gear-head">
               <div class="more-gear-img" :style="g.image ? ('background-image:url(&quot;' + g.image + '&quot;)') : ''">
@@ -626,14 +626,14 @@ const HTML = `
         <table>
           <thead><tr><th>日期</th><th>活动</th><th class="num">距离</th><th>跑鞋</th><th>脚感</th><th>备注</th></tr></thead>
           <tbody>
-            <template x-for="a in gearActs" :key="a.id">
+            <template x-for="a in (gearActs || [])" :key="a.id">
               <tr>
                 <td x-text="a.date"></td>
                 <td x-text="a.name"></td>
                 <td class="num" x-text="a.distance_m ? (a.distance_m/1000).toFixed(2)+'km' : '—'"></td>
                 <td><select :value="a.gear_id || ''" @change="assignGear(a, 'gear_id', $event.target.value)">
                   <option value="">未关联</option>
-                  <template x-for="g in gear" :key="g.id"><option :value="String(g.id)" x-text="g.name"></option></template>
+                  <template x-for="g in (gear || [])" :key="g.id"><option :value="String(g.id)" x-text="g.name"></option></template>
                 </select></td>
                 <td><select :value="a.feel || ''" @change="assignGear(a, 'feel', $event.target.value)">
                   <option value="">—</option><template x-for="n in 5" :key="n"><option :value="String(n)" x-text="n + '★'"></option></template>
@@ -732,7 +732,7 @@ const HTML = `
               <div class="hero"><span class="big" x-text="paceResult.pace_text"></span><span class="unit"> /km</span>
                 <span class="badge soft" x-text="'时速 ' + paceResult.speed_kmh + ' km/h'"></span></div>
               <div class="more-splits">
-                <template x-for="(v, k) in (paceResult.splits || {})" :key="k">
+                <template x-for="(v, k) in ((paceResult && paceResult.splits) || {})" :key="k">
                   <div class="more-split"><div class="muted small" x-text="k"></div><b x-text="v.text"></b></div>
                 </template>
               </div>
@@ -741,7 +741,7 @@ const HTML = `
           <p class="muted small mt8" x-show="paceMode==='treadmill'">参考：跑步机常见时速</p>
           <table x-show="paceMode==='treadmill'" class="mt8">
             <thead><tr><th>时速 km/h</th><th class="num">配速 /km</th><th class="num">400m</th><th class="num">1km</th><th class="num">5km</th></tr></thead>
-            <tbody><template x-for="r in (overview.pace_presets ? overview.pace_presets.treadmill_ref : [])" :key="r.speed_kmh">
+            <tbody><template x-for="r in ((overview.pace_presets && overview.pace_presets.treadmill_ref) || [])" :key="r.speed_kmh">
               <tr :class="{cur: Math.abs(Number(paceForm.speedKmh) - r.speed_kmh) < 0.05}">
                 <td class="num" x-text="r.speed_kmh"></td><td class="num" x-text="r.pace_text"></td>
                 <td class="num" x-text="r.splits['400m'].text"></td><td class="num" x-text="r.splits['1000m'].text"></td><td class="num" x-text="r.splits['5000m'].text"></td>
@@ -808,7 +808,7 @@ const HTML = `
             <span class="muted small">实时预览自定义形象（与仪表盘状态分开）· 仪表盘会在此形象上叠加今日健康动作 / 节日装扮</span>
           </div>
           <div class="more-pixel-controls">
-            <div class="form-row"><label>性别</label><select x-model="ident.pixel.gender"><option value="male">男</option><option value="female">女</option></select></div>
+            <div class="form-row"><label>性别</label><select x-model="ident.pixel.gender" @change="onGenderChange()"><option value="male">男</option><option value="female">女</option></select></div>
             <div class="form-row"><label>体型</label><select x-model="ident.pixel.body"><option value="slim">偏瘦</option><option value="normal">标准</option><option value="athletic">精瘦有肌肉</option><option value="strong">强壮</option><option value="stocky">敦实</option></select></div>
             <div class="form-row" style="grid-column:span 2"><label>肤色（点色块或自定义）</label><div class="flex" style="gap:6px;align-items:center">
               <div class="more-swatches">
@@ -841,7 +841,7 @@ const HTML = `
             <div class="form-row"><label>上衣类型</label><select x-model="ident.pixel.top_type">
               <option value="singlet">比赛背心</option><option value="tank">无袖背心</option><option value="tshirt">短袖 T 恤</option><option value="crop">短款上衣</option>
               <option value="long_sleeve">长袖</option><option value="jacket">外套</option><option value="hoodie">连帽衫</option>
-              <option value="shirtless">赤膊（男性/只穿短裤）</option><option value="sports_bra">运动背心 / 运动内衣</option></select></div>
+              <option value="shirtless">赤膊（男性只穿短裤；女性自动运动内衣+短裤）</option><option value="sports_bra">运动内衣 / 运动背心</option></select></div>
             <div class="form-row"><label>上衣颜色</label><input type="color" x-model="ident.pixel.top_color"></div>
             <div class="form-row"><label>下装类型</label><select x-model="ident.pixel.bottom_type">
               <option value="shorts">运动短裤</option><option value="split_shorts">开叉短裤</option><option value="half_tights">七分紧身裤</option>
@@ -1413,6 +1413,17 @@ export function initMore() {
       await this.loadOverview();
       await this.loadAch(false);
       return true;
+    },
+    onGenderChange() {
+      const px = this.ident.pixel;
+      if (!px) return;
+      if (px.gender === 'female') {
+        if (['short', 'buzz', 'mohawk', 'bald', 'undercut', 'spiky'].includes(px.hair_style)) px.hair_style = 'long';
+        if (px.top_type === 'shirtless') px.top_type = 'sports_bra';
+      } else {
+        if (['long', 'ponytail', 'twintails', 'bun', 'braids'].includes(px.hair_style)) px.hair_style = 'short';
+        if (px.top_type === 'sports_bra') px.top_type = 'shirtless';
+      }
     },
     randomPixel() {
       const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
