@@ -384,4 +384,10 @@ def get_dashboard() -> dict:
     # 显示那次最近三周的结果
     out["ability_30d"] = _ability_30d(profile, today,
                                       plan["vdot"] if plan else None)
+    # 仪表盘像素跑者主体：按今日健康/恢复/PB 决定动作状态，并按节日/生日叠装扮
+    try:
+        from . import runner_mood
+        out["runner"] = runner_mood.get_state(today)
+    except Exception:  # noqa: BLE001 —— 像素形象失败不影响仪表盘数据
+        out["runner"] = None
     return out

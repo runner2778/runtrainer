@@ -712,6 +712,167 @@ class Api:
         from ..utils import clipboard
         return {"text": clipboard.read_text() or ""}
 
+    # ---- 更多：成就 / 日记 / 路线 / 装备 / 换算 / 身份 / 天气 ----
+    @envelope
+    def more_overview(self):
+        from ..services import more_service
+        return more_service.more_overview()
+
+    @envelope
+    def get_avatar_state(self):
+        """个人信息/仪表盘用的像素跑者当前状态（动作 + 节日/生日装扮）。"""
+        from ..services import runner_mood
+        return runner_mood.get_state()
+
+    @envelope
+    def get_achievements(self, refresh_weather: bool = False, refresh_routes: bool = True):
+        from ..services import achievement_service, weather_service
+        err = None
+        if refresh_weather:
+            try:
+                weather_service.refresh_for_activities()
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+        data = achievement_service.evaluate()
+        data["weather_error"] = err
+        return data
+
+    @envelope
+    def get_weather(self, force: bool = False):
+        from ..services import weather_service
+        return {"current": weather_service.get_current(bool(force)),
+                "location": weather_service.get_location()}
+
+    @envelope
+    def refresh_weather(self, scope: str = "all"):
+        from ..services import weather_service, more_service
+        if scope == "current":
+            r = weather_service.refresh_current(True)
+            return {"ok": bool(r.get("ok")), "error": r.get("error"),
+                    "current": r.get("current")}
+        try:
+            r = weather_service.refresh_for_activities()
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"天气同步失败：{e}")
+        return {**r, "overview": more_service.more_overview()}
+
+    @envelope
+    def set_weather_location(self, city: str, lat=None, lon=None):
+        from ..services import weather_service
+        city = (city or "").strip()
+        if not city:
+            raise ValueError("请填写城市名称")
+        if lat in (None, "") or lon in (None, ""):
+            g = weather_service.geocode_city(city)
+            if not g:
+                raise RuntimeError(f"找不到城市「{city}」，可填写经纬度")
+            lat, lon = g["lat"], g["lon"]
+        loc = weather_service.set_location(city, lat, lon)
+        return {"location": loc}
+
+    @envelope
+    def list_diaries(self):
+        from ..services import more_service
+        return more_service.list_diaries()
+
+    @envelope
+    def save_diary(self, payload: dict):
+        from ..services import more_service
+        return more_service.save_diary(payload or {})
+
+    @envelope
+    def delete_diary(self, diary_id: int):
+        from ..services import more_service
+        return more_service.delete_diary(int(diary_id))
+
+    @envelope
+    def save_share_image(self, data_url: str, filename: str | None = None):
+        from ..services import more_service
+        return more_service.save_share_image(data_url, filename)
+
+    @envelope
+    def list_diary_options(self):
+        from ..services import more_service
+        return {"activities": more_service.recent_activities(300),
+                "routes": more_service.list_routes()["routes"],
+                "gear": more_service.list_gear()["gear"]}
+
+    @envelope
+    def list_routes(self):
+        from ..services import more_service
+        return more_service.list_routes()
+
+    @envelope
+    def save_route(self, payload: dict):
+        from ..services import more_service
+        return more_service.save_route(payload or {})
+
+    @envelope
+    def delete_route(self, route_id: int):
+        from ..services import more_service
+        return more_service.delete_route(int(route_id))
+
+    @envelope
+    def get_activity_route(self, activity_id: int):
+        from ..services import more_service
+        return more_service.activity_route(int(activity_id))
+
+    @envelope
+    def list_gear(self):
+        from ..services import more_service
+        return more_service.list_gear()
+
+    @envelope
+    def gear_detail(self, gear_id: int):
+        from ..services import more_service
+        return more_service.gear_detail(int(gear_id))
+
+    @envelope
+    def save_gear(self, payload: dict):
+        from ..services import more_service
+        return more_service.save_gear(payload or {})
+
+    @envelope
+    def delete_gear(self, gear_id: int):
+        from ..services import more_service
+        return more_service.delete_gear(int(gear_id))
+
+    @envelope
+    def assign_gear(self, activity_id: int, gear_id=None, feel=None, note: str | None = None):
+        from ..services import more_service
+        return more_service.assign_gear(int(activity_id), int(gear_id) if gear_id not in (None, "") else None,
+                                        feel, note)
+
+    @envelope
+    def list_gear_activities(self, limit: int = 60):
+        from ..services import more_service
+        return more_service.list_gear_activities(int(limit))
+
+    @envelope
+    def get_identity(self):
+        from ..services import more_service
+        return more_service.get_identity()
+
+    @envelope
+    def save_identity(self, payload: dict):
+        from ..services import more_service
+        return more_service.save_identity(payload or {})
+
+    @envelope
+    def record_more_event(self, name: str):
+        from ..services import more_service
+        return more_service.record_event(name)
+
+    @envelope
+    def pace_convert(self, payload: dict):
+        from ..services import more_service
+        return more_service.pace_convert(payload or {})
+
+    @envelope
+    def pace_presets(self):
+        from ..services import more_service
+        return more_service.pace_presets()
+
     # ---- Garmin 同步 ----
     @envelope
     def sync_garmin(self):

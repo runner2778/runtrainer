@@ -707,6 +707,31 @@ def build_chat(ctx: dict, history: list[dict], web: list[dict] | None = None) ->
                          f"读取最新数据失败：{lr.get('error') or '未知错误'}。"
                          "请如实告诉训练者本次没能从接口读到最新数据，以下回答基于本地库现有数据。")
 
+    weather = ctx.get("weather") or None
+    if weather and weather.get("available"):
+        lines.append("【天气（本地缓存，可用于判断户外训练/配速/体感）】")
+        loc = weather.get("city") or "本地"
+        cur_w = weather.get("current") or {}
+        if cur_w:
+            bits = [f"{loc} 今日 {cur_w.get('descr') or '—'}"]
+            if cur_w.get("temp") is not None:
+                bits.append(f"气温 {cur_w.get('temp')}℃")
+            if cur_w.get("feels_like") is not None:
+                bits.append(f"体感 {cur_w.get('feels_like')}℃")
+            if cur_w.get("tmax") is not None and cur_w.get("tmin") is not None:
+                bits.append(f"最高/最低 {cur_w.get('tmax')}/{cur_w.get('tmin')}℃")
+            if cur_w.get("wind") is not None:
+                bits.append(f"风速 {cur_w.get('wind')}km/h")
+            if cur_w.get("precip"):
+                bits.append(f"降水 {cur_w.get('precip')}mm")
+            lines.append("，".join(bits) + "。")
+        recent = weather.get("recent") or []
+        if recent:
+            lines.append("近几日：" + "；".join(
+                f"{r['date']} {r.get('descr') or '—'} {r.get('tmin')}~{r.get('tmax')}℃"
+                for r in recent if r.get("tmax") is not None))
+        lines.append("天气影响提示：高温/高湿/大风/雨雪天应保守安排强度或改室内，回答涉及今天能否户外跑、穿衣、补水时可引用以上数据；没有数据时不要编。")
+
     dq = ctx.get("data_query") or None
     if dq:
         lines.append(f"【按需检索的训练数据（系统从本地数据库查出；问题涉及「{dq['label']}」时以此为准）】")

@@ -470,6 +470,9 @@ export function initActivities() {
 
     // ---- 截图识别：只做预填，不直接入库 ----
     async recognizeShot() {
+      // 工具栏按钮可在未打开表单时直接点：先打开「手动录入」表单再识别
+      // （此前 form 为 null 直接 return，导致截图识别按钮看起来完全没反应）
+      if (!this.form) this.openForm();
       if (!this.form || this.form.busy) return;
       this.form.busy = true;
       try {

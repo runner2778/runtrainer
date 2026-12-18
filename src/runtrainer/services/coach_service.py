@@ -499,6 +499,11 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
     add_count = sum(
         1 for a in applied if a.get("action") == "add_easy" and a.get("applies_date")
         and ws_start <= date.fromisoformat(a["applies_date"]) <= ws_end)
+    try:
+        from . import weather_service
+        weather_brief = weather_service.coach_brief()
+    except Exception:  # noqa: BLE001
+        weather_brief = {"available": False}
 
     return {
         "today": today.isoformat(),
@@ -532,6 +537,7 @@ def _gather(today: date, extra_requested: bool, user_note: str) -> dict | None:
         "stimulus": stim_profile,
         "miss_events": miss_events,
         "schedule_note": profile.get("schedule_note"),
+        "weather": weather_brief,
         "extra_requested": extra_requested,
         "user_note": user_note,
         # 护栏上下文
@@ -1497,6 +1503,11 @@ def chat(message: str) -> dict:
     today = dates.today()
     # 先按需经数据源接口刷新最新数据，再采集上下文（新活动/健康才能进 prompt）
     live_refresh = _maybe_live_refresh(message)
+    try:
+        from . import weather_service
+        weather_service.maybe_refresh_for_chat(message)
+    except Exception:  # noqa: BLE001 —— 天气失败不影响聊天
+        pass
     ctx = _gather(today, False, message)
     if ctx is None:
         raise RuntimeError("尚未创建训练计划，请先到“训练目标”页生成课表")

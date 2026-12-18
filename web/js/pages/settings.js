@@ -1,4 +1,5 @@
 import { call, tryCall } from '../api.js';
+import { runnerSvg } from '../pixel_runner.js';
 import { COLOR_KEYS, COLOR_LABELS, normalizeSkin, makeSkinId, validateSkin,
          loadImageFile, extractPalette, paletteToTheme,
          FRAME_DEFAULT, FRAME_ZOOM_MIN, FRAME_ZOOM_MAX, normalizeFrame,
@@ -9,7 +10,18 @@ const HTML = `
   <div>
     <div class="card">
       <h2>个人档案</h2>
+      <div class="profile-avatar-row">
+        <div class="profile-avatar-box" x-html="profileAvatarHtml()"></div>
+        <div style="flex:1;min-width:0">
+          <div class="small"><b x-text="avatarState ? (avatarState.mood_label || '') : ''"></b>
+            <span class="badge soft" x-show="avatarState && avatarState.outfit" x-text="avatarState ? avatarState.outfit_label : ''"></span>
+          </div>
+          <div class="muted small" x-text="avatarState ? (avatarState.action + (avatarState.greeting ? ' · ' + avatarState.greeting : '')) : ''"></div>
+          <div class="muted small">这是你的像素跑者头像：会跟着健康状态做动作，节日/生日自动换装扮。<a href="#/more">去「更多」自定义造型</a></div>
+        </div>
+      </div>
       <div class="form-row"><label>昵称</label><input x-model="profile.nickname"></div>
+      <div class="form-row"><label>生日（月-日，用于仪表盘生日装扮与彩蛋，如 03-14）</label><input x-model="profile.birthday" placeholder="MM-DD"></div>
       <div class="form-row"><label>性别</label>
         <select x-model="profile.sex">
           <option value="">未设置</option><option value="male">男</option><option value="female">女</option>
@@ -441,7 +453,8 @@ export function initSettings() {
   sec.innerHTML = HTML;
 
   window.Alpine.data('settingsPage', () => ({
-    profile: { nickname: '', sex: '', birth_year: null, height_cm: null, weight_kg: null, max_hr: null, rest_hr: null, run_experience: 'intermediate' },
+    profile: { nickname: '', sex: '', birth_year: null, birthday: '', height_cm: null, weight_kg: null, max_hr: null, rest_hr: null, run_experience: 'intermediate' },
+    avatarState: null,
     garminUsername: '',
     garminPassword: '',
     hasGarminPassword: false,
@@ -504,6 +517,16 @@ export function initSettings() {
       this.syncStates = data.sync_states || [];
       this.aiLocked = true;
       this.loadCompanion();
+      this.loadAvatarState();
+    },
+    async loadAvatarState() {
+      const r = await tryCall('get_avatar_state');
+      if (r.ok && r.data) this.avatarState = r.data;
+    },
+    profileAvatarHtml() {
+      const s = this.avatarState;
+      if (!s) return '';
+      return runnerSvg(Object.assign({}, s.pixel || {}, { mood: s.mood || 'normal', outfit: s.outfit || null }));
     },
     // 切到设置页时刷新（同步状态/档案可能已变化；也兜底启动时 init 未跑成的情况）。
     // 编辑中（已解锁）不重跑 init：sync-done 会刷新所有页，重跑会把草稿静默
@@ -548,6 +571,7 @@ export function initSettings() {
       const { ok, error } = await tryCall('save_profile', this.profile);
       if (!ok) { this.$dispatch('toast', { text: '保存失败: ' + error }); return; }
       this.$dispatch('toast', { text: '档案已保存' });
+      await this.loadAvatarState();
       // 静息心率/最大心率/体重等参与 HRR 分量、心率区、恢复度与教练上下文
       // → 其余页面（仪表盘水平预估/日历活动分类）立即用新档案重算
       window.dispatchEvent(new Event('data-changed'));

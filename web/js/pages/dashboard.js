@@ -1,4 +1,5 @@
 import { tryCall } from '../api.js';
+import { runnerSvg } from '../pixel_runner.js';
 import { baseAxis, chartColors, disposeChart, initChart, resizeIn, tooltip } from '../charts.js';
 
 const KIND_LABELS = { E: '轻松跑', M: '马拉松配速', T1: '巡航阈·LT1', T: '阈值跑', I: '间歇跑', R: '重复跑', LR: '长距离', RECOVERY: '恢复', TUNEUP: '测试赛', RACE: '比赛', STRENGTH: '力量训练' };
@@ -28,6 +29,45 @@ const HTML = `
     <span class="muted" x-show="syncStatsText(d.sync.last_stats)" x-text="'· ' + syncStatsText(d.sync.last_stats)"></span>
     <span class="st-critical" x-show="d.sync.error" x-text="'⚠️ 最近一次同步失败：' + d.sync.error"></span>
   </div>
+
+  <!-- 像素跑者主体：健康/恢复/PB 决定动作与表情，节日/生日装扮叠加在动作之上 -->
+  <template x-if="d.runner">
+    <div class="card dash-runner-card">
+      <div class="dash-runner-stage">
+        <div class="dash-runner-svg" x-html="runnerAvatarHtml()"></div>
+        <span class="dash-runner-stage-label" x-text="d.runner.mood_label"></span>
+      </div>
+      <div class="dash-runner-info">
+        <div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <h2 style="margin:0" x-text="(d.runner.nickname || '跑者') + ' 的今日状态'"></h2>
+          <span class="badge dash-mood" :class="'mood-' + d.runner.mood" x-text="d.runner.mood_label"></span>
+          <span class="badge soft" x-show="d.runner.outfit" x-text="d.runner.outfit_label"></span>
+        </div>
+        <div class="dash-runner-action">
+          <b x-text="d.runner.action"></b>
+          <span class="muted" x-text="' · ' + (d.runner.reason || '')"></span>
+        </div>
+        <div class="flex dash-runner-outfit" style="gap:6px;flex-wrap:wrap" x-show="d.runner.outfit">
+          <span class="dash-greeting" x-text="d.runner.greeting"></span>
+          <template x-for="pr in (d.runner.props || [])" :key="pr">
+            <span class="badge soft" x-text="pr"></span>
+          </template>
+          <span class="dash-egg" x-show="d.runner.is_birthday">🎂 彩蛋：今天是你的生日，生日快乐！</span>
+        </div>
+        <div class="muted small dash-runner-health" x-show="d.runner.health && (d.runner.health.sleep_h || d.runner.health.hrv)">
+          今日健康：
+          <span x-show="d.runner.health && d.runner.health.sleep_h">睡眠 <b x-text="d.runner.health ? d.runner.health.sleep_h : ''"></b>h </span>
+          <span x-show="d.runner.health && d.runner.health.sleep_score">· 睡眠评分 <b x-text="d.runner.health ? d.runner.health.sleep_score : ''"></b> </span>
+          <span x-show="d.runner.health && d.runner.health.hrv">· HRV <b x-text="d.runner.health ? d.runner.health.hrv : ''"></b>ms </span>
+          <span x-show="d.runner.health && d.runner.health.rhr">· 静息心率 <b x-text="d.runner.health ? d.runner.health.rhr : ''"></b>bpm</span>
+        </div>
+        <div class="flex mt8" style="gap:8px;flex-wrap:wrap">
+          <a class="btn small" href="#/more">🎽 去「更多」换装扮 / 看成就</a>
+          <span class="muted small">形象来自「更多 · 跑者名片」里的像素跑者配置；生日可在设置 · 个人档案填写</span>
+        </div>
+      </div>
+    </div>
+  </template>
 
   <div class="grid cols-3">
     <div class="card">
@@ -335,6 +375,11 @@ export function initDashboard() {
 
     async init() {
       await this.load();
+    },
+    runnerAvatarHtml() {
+      const r = this.d && this.d.runner;
+      if (!r) return '';
+      return runnerSvg(Object.assign({}, r.pixel || {}, { mood: r.mood || 'normal', outfit: r.outfit || null }));
     },
     async shown() {
       const el = document.getElementById('page-dashboard');

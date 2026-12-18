@@ -15,7 +15,7 @@ def get_profile() -> dict | None:
 
 def upsert_profile(fields: dict) -> dict:
     """写入/更新档案字段（仅允许白名单字段）。"""
-    allowed = {"nickname", "sex", "birth_year", "height_cm", "weight_kg",
+    allowed = {"nickname", "sex", "birth_year", "birthday", "height_cm", "weight_kg",
                "max_hr", "rest_hr", "hr_source", "run_experience", "vo2max"}
     data = {k: v for k, v in fields.items() if k in allowed}
     data["updated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
