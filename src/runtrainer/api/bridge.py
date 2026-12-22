@@ -859,6 +859,21 @@ class Api:
         return more_service.save_identity(payload or {})
 
     @envelope
+    def get_outfit_slots(self):
+        from ..services import more_service
+        return {"slots": more_service.get_outfit_slots()}
+
+    @envelope
+    def save_outfit_slot(self, slot: int, name: str | None, pixel: dict):
+        from ..services import more_service
+        return {"slots": more_service.save_outfit_slot(int(slot), name, pixel or {})}
+
+    @envelope
+    def clear_outfit_slot(self, slot: int):
+        from ..services import more_service
+        return {"slots": more_service.clear_outfit_slot(int(slot))}
+
+    @envelope
     def record_more_event(self, name: str):
         from ..services import more_service
         return more_service.record_event(name)

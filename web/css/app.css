@@ -976,3 +976,18 @@ table th { border-bottom: 1.5px solid var(--border-strong); }
 .more-pb-rowms { flex: 1; color: var(--accent); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .more-pb-rowdate { color: var(--text-muted); font-size: 11px; }
 .more-pb-prev { color: var(--text-muted); font-size: 10.5px; min-width: 56px; text-align: right; }
+
+/* ============ 像素跑者：鞋面 DIY 画板 ============ */
+.shoe-diy-tools { margin-bottom: 8px; }
+.shoe-diy-swatch { width: 26px; height: 26px; border-radius: 6px; border: 2px solid transparent; cursor: pointer; padding: 0; box-shadow: inset 0 0 0 1px rgba(0,0,0,.25); }
+.shoe-diy-swatch.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.shoe-diy-grid { display: grid; grid-template-columns: repeat(6, 64px); gap: 4px; justify-content: center; padding: 12px; background: repeating-conic-gradient(#2a2a34 0% 25%, #1c1c24 0% 50%) 50% / 16px 16px; border: 1px solid var(--border); border-radius: 10px; }
+.shoe-diy-cell { width: 64px; height: 64px; border: 1px solid var(--border); border-radius: 2px; cursor: pointer; padding: 0; background: transparent; }
+.shoe-diy-cell:hover { outline: 2px solid var(--accent); }
+
+/* ============ 固定装扮方案槽位 ============ */
+.more-slot-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.more-slot-card { border: 1px dashed var(--border); border-radius: 8px; padding: 10px; background: var(--bg-hover); display: flex; flex-direction: column; }
+.more-slot-card.filled { border-style: solid; border-color: var(--accent); }
+.more-slot-card input[type="text"] { width: 100%; }
+@media (max-width: 860px) { .more-slot-grid { grid-template-columns: 1fr; } }

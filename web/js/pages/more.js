@@ -829,6 +829,10 @@ const HTML = `
               <option value="afro">爆炸头</option><option value="curly">卷发</option><option value="twintails">双马尾</option><option value="braids">脏辫</option>
               <option value="spiky">刺猬头</option><option value="side_part">偏分</option><option value="undercut">铲青</option></select></div>
             <div class="form-row"><label>发色</label><input type="color" x-model="ident.pixel.hair_color"></div>
+            <div class="form-row"><label>挑染范围</label><select x-model="ident.pixel.hair_highlight">
+              <option value="none">不挑染</option><option value="all">全部挑染</option>
+              <option value="left">偏左挑染</option><option value="right">偏右挑染</option></select></div>
+            <div class="form-row"><label>挑染颜色</label><input type="color" x-model="ident.pixel.hair_highlight_color"></div>
             <div class="form-row"><label>胡须</label><select x-model="ident.pixel.beard">
               <option value="none">无</option><option value="stubble">胡茬</option><option value="mustache">八字胡</option><option value="goatee">山羊胡</option><option value="full">络腮胡</option></select></div>
             <div class="form-row"><label>眼镜</label><select x-model="ident.pixel.glasses_type">
@@ -853,6 +857,12 @@ const HTML = `
               <option value="carbon">碳板竞速</option><option value="daily">日常缓震</option><option value="trail">越野</option><option value="track">场地钉鞋</option><option value="racing">竞速薄底</option></select></div>
             <div class="form-row"><label>鞋子主色</label><input type="color" x-model="ident.pixel.shoes_color"></div>
             <div class="form-row"><label>鞋子侧条 / 细节色</label><input type="color" x-model="ident.pixel.shoes_accent"></div>
+            <div class="form-row" style="grid-column:span 2"><label>鞋面侧面图案 DIY（放大画板，两只鞋镜像显示）</label>
+              <div class="flex" style="align-items:center;gap:8px">
+                <button class="btn small" @click="openShoeDiy()">👟 放大 DIY 鞋面图案</button>
+                <button class="btn small" x-show="hasShoePattern()" @click="clearShoePattern()">清除图案</button>
+                <span class="muted small" x-text="hasShoePattern() ? '已应用自定义侧面图案' : '未绘制自定义图案（使用默认侧条）'"></span>
+              </div></div>
             <div class="form-row"><label>手表</label><select x-model="ident.pixel.watch">
               <option value="garmin">戴手表</option><option value="none">不戴</option></select></div>
             <div class="form-row"><label>手表颜色</label><input type="color" x-model="ident.pixel.watch_color"></div>
@@ -913,7 +923,32 @@ const HTML = `
               <label class="more-check"><input type="checkbox" x-model="ident.pixel.tattoo"> 纹身</label>
               <label class="more-check"><input type="checkbox" x-model="ident.pixel.freckles"> 雀斑</label>
             </div></div>
+            <div class="form-row"><label>头灯颜色（勾选「头灯」后生效）</label><input type="color" x-model="ident.pixel.headlamp_color"></div>
           </div>
+        </div>
+      </div>
+
+      <div class="card mt16">
+        <div class="flex mb8" style="flex-wrap:wrap;gap:8px">
+          <h3 style="margin:0">💾 固定装扮方案（3 个槽位）</h3>
+          <span class="muted small">把当前像素装扮保存为固定方案，避免装扮丢失、可一键切换；保存槽位不会改变当前装扮，只有点「应用此方案」才会替换并保存。</span>
+        </div>
+        <div class="more-slot-grid">
+          <template x-for="s in (outfitSlots || [])" :key="s.slot">
+            <div class="more-slot-card" :class="{filled: !!s.pixel}">
+              <div class="flex" style="justify-content:space-between">
+                <b x-text="'槽位 ' + s.slot"></b>
+                <span class="badge soft" x-text="s.pixel ? '已保存' : '空'"></span>
+              </div>
+              <input type="text" x-model="s.name" maxlength="30" placeholder="方案名称" style="margin:5px 0">
+              <div class="muted small" x-text="s.saved_at ? ('保存于 ' + fmtUnlockTime(s.saved_at)) : '尚未保存装扮'"></div>
+              <div class="flex mt8" style="gap:4px;flex-wrap:wrap">
+                <button class="btn small primary" @click="saveSlot(s)" x-text="s.pixel ? '用当前覆盖' : '保存当前到这里'"></button>
+                <button class="btn small" x-show="s.pixel" @click="applySlot(s)">应用此方案</button>
+                <button class="btn small" x-show="s.pixel" @click="clearSlot(s)">清空</button>
+              </div>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -935,6 +970,34 @@ const HTML = `
         </div>
       </template>
       <input type="file" id="more-avatar-file" accept="image/*" style="display:none" @change="onAvatarFile($event)">
+    </div>
+  </template>
+
+  <template x-if="shoeDiy">
+    <div class="modal-mask" @click.self="shoeDiy=null">
+      <div class="modal">
+        <h3>👟 放大绘制鞋面侧面图案（6×4 像素）</h3>
+        <p class="muted small" style="margin-top:0">点击格子涂色；两只鞋子会镜像显示该侧面图案。绘制完成后点「应用到形象」，再点「保存跑者配置」保存。</p>
+        <div class="shoe-diy-tools">
+          <div class="flex" style="gap:6px;flex-wrap:wrap;align-items:center">
+            <template x-for="c in ['#f8fafc','#111827','#ef4444','#facc15','#22c55e','#0ea5e9','#a855f7','#f472b6','#f97316']" :key="c">
+              <button class="shoe-diy-swatch" :style="'background:' + c" :class="{active: !shoeDiyEraser && shoeDiyColor.toLowerCase()===c.toLowerCase()}" @click="shoeDiyColor=c; shoeDiyEraser=false"></button>
+            </template>
+            <input type="color" x-model="shoeDiyColor" @input="shoeDiyEraser=false" style="width:42px;height:28px;padding:1px">
+            <button class="btn small" :class="{primary: shoeDiyEraser}" @click="shoeDiyEraser=!shoeDiyEraser" x-text="shoeDiyEraser ? '橡皮擦：开' : '橡皮擦'"></button>
+            <button class="btn small" @click="clearShoeDiy()">清空</button>
+          </div>
+        </div>
+        <div class="shoe-diy-grid">
+          <template x-for="(col, idx) in shoeDiy" :key="idx">
+            <button class="shoe-diy-cell" :style="col ? ('background:' + col) : ''" @click="paintShoeCell(idx)" :title="'第 ' + (Math.floor(idx/6)+1) + ' 行第 ' + (idx%6+1) + ' 列'"></button>
+          </template>
+        </div>
+        <div class="flex mt8" style="justify-content:flex-end">
+          <button class="btn" @click="shoeDiy=null">取消</button>
+          <button class="btn primary" @click="saveShoeDiy()">应用到形象</button>
+        </div>
+      </div>
     </div>
   </template>
 
@@ -992,6 +1055,8 @@ export function initMore() {
     ident: { avatar_image: null, nickname: '', motto: '每一步都算数', club: '跑算组', pixel: {} },
     cropSrc: null, cropPreview: '', cropZoom: 1, cropX: 0.5, cropY: 0.5,
     _cropImg: null,
+    shoeDiy: null, shoeDiyColor: '#f8fafc', shoeDiyEraser: false,
+    outfitSlots: [],
 
     shown() { if (!this._inited) { this._inited = true; this.init(); } },
     async init() {
@@ -1396,6 +1461,8 @@ export function initMore() {
     async loadIdentityTab() {
       const r = await tryCall('get_identity');
       if (r.ok && r.data) this.ident = Object.assign({ pixel: {} }, r.data);
+      const sr = await tryCall('get_outfit_slots');
+      if (sr.ok && sr.data) this.outfitSlots = sr.data.slots || [];
       if (!this.ach) await this.loadAch(false);
       this.overview.pb_card_count = this.ach ? this.ach.cards_total : (this.overview.pb_card_count || 0);
       this.overview.achievements_unlocked = this.ach ? this.ach.unlocked_count : (this.overview.achievements_unlocked || 0);
@@ -1413,6 +1480,28 @@ export function initMore() {
       await this.loadOverview();
       await this.loadAch(false);
       return true;
+    },
+    async saveSlot(slot) {
+      if (!slot) return;
+      const px = JSON.parse(JSON.stringify(this.ident.pixel || {}));
+      const r = await tryCall('save_outfit_slot', slot.slot, slot.name || '', px);
+      if (!r.ok) { this.toast('保存方案失败：' + r.error); return; }
+      this.outfitSlots = r.data.slots || [];
+      this.toast('已保存到槽位 ' + slot.slot + '（当前装扮未改变）');
+    },
+    async applySlot(slot) {
+      if (!slot || !slot.pixel) { this.toast('该槽位还没有保存方案'); return; }
+      this.ident.pixel = JSON.parse(JSON.stringify(slot.pixel));
+      const ok = await this.saveIdentity(true);
+      if (ok) this.toast('已应用「' + (slot.name || ('方案 ' + slot.slot)) + '」并保存');
+    },
+    async clearSlot(slot) {
+      if (!slot) return;
+      if (!confirm('清空槽位 ' + slot.slot + ' 保存的方案？（不影响当前装扮）')) return;
+      const r = await tryCall('clear_outfit_slot', slot.slot);
+      if (!r.ok) { this.toast('清空失败：' + r.error); return; }
+      this.outfitSlots = r.data.slots || [];
+      this.toast('槽位 ' + slot.slot + ' 已清空');
     },
     onGenderChange() {
       const px = this.ident.pixel;
@@ -1433,6 +1522,8 @@ export function initMore() {
         body: pick(['slim', 'normal', 'athletic', 'strong', 'stocky']),
         hair_style: pick(['short', 'buzz', 'medium', 'long', 'ponytail', 'bun', 'mohawk', 'bald', 'afro', 'curly', 'twintails', 'braids', 'spiky', 'side_part', 'undercut']),
         hair_color: pick(['#1f2937', '#3b2416', '#7c2d12', '#a16207', '#52525b', '#0f172a', '#dc2626', '#2563eb', '#f8fafc', '#ec4899']),
+        hair_highlight: pick(['none', 'none', 'all', 'left', 'right']),
+        hair_highlight_color: pick(['#fde047', '#f472b6', '#22d3ee', '#a855f7', '#f97316', '#f8fafc', '#22c55e']),
         expression: pick(['smile', 'happy', 'laugh', 'focus', 'cool', 'wink', 'surprised', 'shocked', 'sleepy', 'determined', 'serious', 'sad', 'angry', 'blush', 'deadpan', 'smirk', 'star']),
         top_type: pick(['singlet', 'tank', 'tshirt', 'crop', 'long_sleeve', 'jacket', 'hoodie', 'shirtless', 'sports_bra']),
         top_color: pick(['#e03131', '#2563eb', '#16a34a', '#f59e0b', '#9333ea', '#0ea5e9', '#f43f5e', '#111827', '#f8fafc', '#14b8a6', '#f97316']),
@@ -1453,13 +1544,34 @@ export function initMore() {
         neckwear_color: pick(['#e03131', '#2563eb', '#f8fafc', '#111827', '#f59e0b', '#16a34a']),
         arm_sleeves: pick(['none', 'none', 'white', 'black', 'top', 'neon']),
         armband: maybe(0.35), hydration_vest: maybe(0.25), running_belt: maybe(0.35), gloves: maybe(0.3),
-        knee_band: maybe(0.25), reflective_vest: maybe(0.2), headlamp: maybe(0.2), sash: maybe(0.15),
+        knee_band: maybe(0.25), reflective_vest: maybe(0.2), headlamp: maybe(0.2), headlamp_color: pick(['#facc15', '#f8fafc', '#22d3ee', '#ef4444', '#22c55e', '#a855f7', '#f97316']), sash: maybe(0.15),
         cape: maybe(0.15), tattoo: maybe(0.2), freckles: maybe(0.25), kenya_bracelet: maybe(0.4),
         sash_color: pick(['#facc15', '#e03131', '#0ea5e9', '#f8fafc', '#22c55e']),
         cape_color: pick(['#111827', '#7f1d1d', '#1d4ed8', '#facc15', '#9333ea']),
         style_pack: pick(['none', 'none', 'elite', 'kipchoge', 'ekiden', 'national', 'trail', 'night', 'winter', 'summer', 'retro', 'street', 'champion', 'suit', 'track_club', 'hero', 'focus_mode', 'nike_elite', 'adidas_classic', 'asics_stable', 'on_cloud', 'lining_red', 'xtep_champ', 'brooks_retro', 'hoka_cloud', 'salomon_trail', 'mizuno_wave', 'nb_heritage', 'puma_speed']),
         outfit_pref: pick(['none', 'none', 'none', 'christmas', 'spring', 'newyear', 'birthday', 'halloween', 'midautumn', 'dragonboat', 'nationalday', 'valentine', 'qixi']),
       });
+    },
+    hasShoePattern() { return Array.isArray(this.ident.pixel && this.ident.pixel.shoes_pattern) && this.ident.pixel.shoes_pattern.some(Boolean); },
+    openShoeDiy() {
+      const cur = (this.ident.pixel && Array.isArray(this.ident.pixel.shoes_pattern)) ? this.ident.pixel.shoes_pattern : [];
+      this.shoeDiy = Array.from({ length: 24 }, (_, i) => (typeof cur[i] === 'string' && cur[i]) ? cur[i] : '');
+      this.shoeDiyColor = '#f8fafc';
+      this.shoeDiyEraser = false;
+    },
+    paintShoeCell(idx) {
+      if (!Array.isArray(this.shoeDiy)) return;
+      const a = this.shoeDiy.slice();
+      a[idx] = this.shoeDiyEraser ? '' : this.shoeDiyColor;
+      this.shoeDiy = a;
+    },
+    clearShoeDiy() { this.shoeDiy = Array(24).fill(''); },
+    clearShoePattern() { this.ident.pixel.shoes_pattern = []; this.toast('已清除自定义鞋面图案（记得点「保存跑者配置」）'); },
+    saveShoeDiy() {
+      const pat = (Array.isArray(this.shoeDiy) ? this.shoeDiy : []).slice(0, 24);
+      this.ident.pixel.shoes_pattern = pat.some(Boolean) ? pat : [];
+      this.shoeDiy = null;
+      this.toast('鞋面图案已应用到形象，点「保存跑者配置」保存');
     },
     openCropFromFile() {
       const el = document.getElementById('more-avatar-file');

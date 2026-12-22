@@ -79,15 +79,16 @@ export function runnerCells(p) {
   const add = (x, y, w, h, c) => { if (w > 0 && h > 0 && c) cells.push([x, y, w, h, c]); };
   const px = Object.assign({
     gender: 'male', skin: '#f2c9a0', body: 'normal',
-    hair_style: 'short', hair_color: '#1f2937', expression: 'smile',
+    hair_style: 'short', hair_color: '#1f2937', hair_highlight: 'none', hair_highlight_color: '#fde047',
+    expression: 'smile',
     top_type: 'singlet', top_color: '#e03131', bib: true,
     bottom_type: 'shorts', bottom_color: '#1f2937',
-    socks: 'white', shoes_type: 'carbon', shoes_color: '#22d3ee', shoes_accent: '#f8fafc',
+    socks: 'white', shoes_type: 'carbon', shoes_color: '#22d3ee', shoes_accent: '#f8fafc', shoes_pattern: [],
     watch: 'garmin', watch_color: '#0ea5e9', headwear: 'none', headwear_color: '#111827',
     glasses_type: 'none', earphones: 'none', beard: 'none',
     neckwear: 'none', neckwear_color: '#e03131',
     armband: false, hydration_vest: false, running_belt: false, gloves: false, knee_band: false,
-    arm_sleeves: 'none', reflective_vest: false, headlamp: false,
+    arm_sleeves: 'none', reflective_vest: false, headlamp: false, headlamp_color: '#facc15',
     sash: false, sash_color: '#facc15', cape: false, cape_color: '#111827',
     tattoo: false, freckles: false, style_pack: 'none',
     kenya_bracelet: false, cap: false, glasses: false, mood: 'normal', outfit: null,
@@ -189,6 +190,18 @@ export function runnerCells(p) {
     add(bx0, 44, 4, 1, shoesAccent); add(bx0 + bw - 3, 44, 4, 1, shoesAccent);
   } else { // daily
     add(bx0, 45, 4, 1, shoesAccent); add(bx0 + bw - 3, 45, 4, 1, shoesAccent);
+  }
+  // 自定义鞋面侧面图案（6×4 放大画板 → 两只鞋镜像绘制）
+  if (Array.isArray(px.shoes_pattern) && px.shoes_pattern.length === 24) {
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 6; c++) {
+        const col = px.shoes_pattern[r * 6 + c];
+        if (col && typeof col === 'string') {
+          add(bx0 - 1 + c, 42 + r, 1, 1, col);
+          add(bx0 + bw - 4 + (5 - c), 42 + r, 1, 1, col);
+        }
+      }
+    }
   }
 
   // ---------- 躯干 / 上装 + 手臂 ----------
@@ -372,6 +385,34 @@ export function runnerCells(p) {
   } else { // short
     add(headX, headY - 1, headW, 2, hairC); add(headX - 1, headY, 1, 3, hairC); add(headX + headW, headY, 1, 3, hairC);
   }
+  // 挑染（全部 / 左侧 / 右侧；不覆盖发型本身）
+  const hlPos = px.hair_highlight || 'none';
+  const hlC = px.hair_highlight_color || '#fde047';
+  if (hlPos !== 'none' && hairStyle !== 'bald') {
+    const leftStrands = [
+      [headX - 1, headY, 1, 3], [headX + 1, headY - 1, 2, 1], [headX + 2, headY - 2, 1, 1],
+      [headX + 3, headY - 1, 1, 1], [headX, headY + 1, 1, 2],
+    ];
+    const rightStrands = [
+      [headX + headW, headY, 1, 3], [headX + headW - 3, headY - 1, 2, 1], [headX + headW - 3, headY - 2, 1, 1],
+      [headX + headW - 4, headY - 1, 1, 1], [headX + headW - 1, headY + 1, 1, 2],
+    ];
+    if (hlPos === 'all' || hlPos === 'left') leftStrands.forEach(([x, y, w, h]) => add(x, y, w, h, hlC));
+    if (hlPos === 'all' || hlPos === 'right') rightStrands.forEach(([x, y, w, h]) => add(x, y, w, h, hlC));
+    // 长发/马尾/双马尾等加长挑染条，让效果更明显
+    if (['long', 'ponytail', 'bun', 'twintails', 'braids'].includes(hairStyle)) {
+      if (hlPos === 'all' || hlPos === 'left') add(headX - 2, headY + 3, 1, 7, hlC);
+      if (hlPos === 'all' || hlPos === 'right') add(headX + headW + 1, headY + 3, 1, 7, hlC);
+    }
+    if (['mohawk', 'spiky'].includes(hairStyle)) {
+      if (hlPos === 'all' || hlPos === 'left') add(headX + 3, headY - 3, 1, 3, hlC);
+      if (hlPos === 'all' || hlPos === 'right') add(headX + 6, headY - 3, 1, 3, hlC);
+    }
+    if (['afro', 'curly'].includes(hairStyle)) {
+      if (hlPos === 'all' || hlPos === 'left') add(headX, headY - 2, 2, 1, hlC);
+      if (hlPos === 'all' || hlPos === 'right') add(headX + headW - 2, headY - 2, 2, 1, hlC);
+    }
+  }
   if (px.freckles) { add(headX + 2, headY + 5, 1, 1, '#b45309'); add(headX + 4, headY + 6, 1, 1, '#b45309'); add(headX + 7, headY + 5, 1, 1, '#b45309'); }
   // 眉毛
   const browY = headY + 2;
@@ -535,9 +576,10 @@ export function runnerCells(p) {
   }
 
   if (px.headlamp) {
+    const lampC = px.headlamp_color || '#facc15';
     add(headX, headY, headW, 1, '#111827');
-    add(cx - 1, headY - 1, 3, 2, '#facc15');
-    add(cx + 2, headY - 1, 7, 1, '#fef08a66');
+    add(cx - 1, headY - 1, 3, 2, lampC);
+    add(cx + 2, headY - 1, 7, 1, lampC + '66');
   }
   // ---------- 运动风格 / 精英装扮（可自定义 style_pack，与节日装扮叠加） ----------
   const stylePack = px.style_pack || 'none';

@@ -137,16 +137,17 @@ def test_weather_tags_and_sync(monkeypatch):
            "wind": 35, "sunrise": "2026-06-01T05:30", "sunset": "2026-06-01T19:00"}
     tags = weather_service.weather_tags(row, 6, 0, 6.0)
     assert "rain" in tags and "hot" in tags and "wind" in tags and "sunrise" in tags
-    # 用假数据测试写入缓存（不联网）
+    # 用假数据测试写入缓存（不联网）；日期用「昨天」避免测试随系统日期推移失效
+    from datetime import date, timedelta
+    day = (date.today() - timedelta(days=1)).isoformat()
     fake_daily = {"daily": {
-        "time": ["2026-12-15"], "weather_code": [61], "temperature_2m_max": [12],
+        "time": [day], "weather_code": [61], "temperature_2m_max": [12],
         "temperature_2m_min": [5], "temperature_2m_mean": [8], "precipitation_sum": [6],
         "rain_sum": [6], "snowfall_sum": [0], "wind_speed_10m_max": [20],
     }}
     monkeypatch.setattr(weather_service, "_get_json", lambda url, timeout=7: fake_daily)
-    # 让 12-15 走 forecast 分支（距今天很近时走 forecast；否则 archive）——两种都返回 fake
-    aid = _add_run("w1", 5000, 1500, "2026-12-15", hour=7, name="雨战")
-    r = weather_service.sync_range("2026-12-15", "2026-12-15")
+    aid = _add_run("w1", 5000, 1500, day, hour=7, name="雨战")
+    r = weather_service.sync_range(day, day)
     assert r["fetched"] >= 1
     brief = weather_service.coach_brief()
     assert brief["available"] is True and brief["city"] == "杭州"
@@ -197,3 +198,38 @@ def test_weather_location_change_clears_cache_and_uses_preset(monkeypatch):
     g = weather_service.geocode_city("上海市")
     assert g["city"] == "上海" and abs(g["lon"] - 121.4737) < 0.01
     weather_service.set_location("杭州")
+
+
+def test_outfit_slots_and_new_avatar_fields():
+    # 新字段默认值
+    px = more_service.get_identity()["pixel"]
+    assert px["hair_highlight"] == "none" and px["hair_highlight_color"]
+    assert px["headlamp_color"] and px["shoes_pattern"] == []
+    # 保存一个当前装扮到槽位 1（不应改动当前身份）
+    more_service.save_identity({"pixel": {"hair_highlight": "left", "hair_highlight_color": "#22d3ee",
+                                          "headlamp_color": "#ef4444", "shoes_pattern": ["#ff00dd"] * 24}})
+    cur_before = more_service.get_identity()["pixel"]
+    slots = more_service.save_outfit_slot(1, "黑红高挑染", cur_before)
+    assert slots[0]["name"] == "黑红高挑染" and slots[0]["pixel"]["hair_highlight"] == "left"
+    assert slots[1]["pixel"] is None and len(slots) == 3
+    # 槽位 2、3 独立保存；不覆盖槽位 1
+    slots = more_service.save_outfit_slot(2, "备用方案", {"hair_highlight": "right", "headlamp": True})
+    assert slots[0]["pixel"]["hair_highlight"] == "left"
+    assert slots[1]["pixel"]["hair_highlight"] == "right"
+    assert slots[1]["pixel"]["headlamp"] is True
+    assert slots[2]["pixel"] is None
+    # 清空槽位 1 不影响槽位 2 和当前身份
+    slots = more_service.clear_outfit_slot(1)
+    assert slots[0]["pixel"] is None and slots[1]["pixel"] is not None
+    assert more_service.get_identity()["pixel"]["hair_highlight"] == "left"
+    with pytest.raises(ValueError):
+        more_service.save_outfit_slot(4, "x", {"a": 1})
+    with pytest.raises(ValueError):
+        more_service.save_outfit_slot(1, "x", {})
+    # bridge 可用
+    from runtrainer.api import bridge
+    api = bridge.Api()
+    r = api.get_outfit_slots()
+    assert r["ok"] and len(r["data"]["slots"]) == 3
+    r2 = api.save_outfit_slot(3, "测试", {"hair_highlight": "all"})
+    assert r2["ok"] and r2["data"]["slots"][2]["pixel"]["hair_highlight"] == "all"

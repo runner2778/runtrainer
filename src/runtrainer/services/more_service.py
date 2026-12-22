@@ -393,12 +393,15 @@ DEFAULT_IDENTITY = {
     "pixel": {
         "gender": "male", "skin": "#f2c9a0", "body": "normal",
         "hair_style": "short", "hair_color": "#1f2937",
+        "hair_highlight": "none", "hair_highlight_color": "#fde047",
         "expression": "smile",
         "top_type": "singlet", "top_color": "#e03131", "bib": True,
         "bottom_type": "shorts", "bottom_color": "#1f2937",
         "socks": "white",
         "shoes_type": "carbon", "shoes_color": "#22d3ee", "shoes_accent": "#f8fafc",
         "watch": "garmin", "watch_color": "#0ea5e9",
+        "headlamp_color": "#facc15",
+        "shoes_pattern": [],
         "headwear": "none", "headwear_color": "#111827",
         "glasses_type": "none", "earphones": "none", "beard": "none",
         "neckwear": "none", "neckwear_color": "#e03131",
@@ -431,6 +434,14 @@ def get_identity() -> dict:
         px["watch"] = "garmin"
     if not px.get("watch_color"):
         px["watch_color"] = "#0ea5e9"
+    if px.get("hair_highlight") not in ("none", "all", "left", "right"):
+        px["hair_highlight"] = "none"
+    if not px.get("hair_highlight_color"):
+        px["hair_highlight_color"] = "#fde047"
+    if not px.get("headlamp_color"):
+        px["headlamp_color"] = "#facc15"
+    if not isinstance(px.get("shoes_pattern"), list):
+        px["shoes_pattern"] = []
     ident["pixel"] = px
     ident["events"] = {k.replace("event:", ""): v for k, v in more_repo.list_events("event:").items()}
     return ident
@@ -449,7 +460,7 @@ def save_identity(payload: dict) -> dict:
             record_event("custom_avatar")
     ident = _merge_dict(base, patch)
     px = ident.get("pixel") or {}
-    for key in ("skin", "top_color", "bottom_color", "shoes_color", "shoes_accent", "hair_color", "headwear_color", "neckwear_color", "watch_color", "sash_color", "cape_color"):
+    for key in ("skin", "top_color", "bottom_color", "shoes_color", "shoes_accent", "hair_color", "hair_highlight_color", "headwear_color", "neckwear_color", "watch_color", "headlamp_color", "sash_color", "cape_color"):
         if key in px and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(px.get(key) or "")):
             px[key] = DEFAULT_IDENTITY["pixel"][key]
     if px.get("kenya_bracelet"):
@@ -460,6 +471,76 @@ def save_identity(payload: dict) -> dict:
         record_event("shirtless")
     more_repo.set_event("identity", ident)
     return {"saved": True, "identity": get_identity()}
+
+
+OUTFIT_SLOTS_KEY = "identity:outfit_slots"
+OUTFIT_SLOT_COUNT = 3
+
+
+def _normalize_slots(raw) -> list[dict]:
+    arr = raw if isinstance(raw, list) else []
+    out = []
+    for i in range(OUTFIT_SLOT_COUNT):
+        item = arr[i] if i < len(arr) and isinstance(arr[i], dict) else {}
+        px = item.get("pixel") if isinstance(item.get("pixel"), dict) else None
+        out.append({
+            "slot": i + 1,
+            "name": str(item.get("name") or f"方案 {i + 1}"),
+            "pixel": px,
+            "saved_at": item.get("saved_at") if px else None,
+        })
+    return out
+
+
+def get_outfit_slots() -> list[dict]:
+    """3 个固定装扮方案槽位（存 more_events，与当前身份分开，不影响当前装扮）。"""
+    return _normalize_slots(more_repo.get_event(OUTFIT_SLOTS_KEY))
+
+
+def save_outfit_slot(slot: int, name: str | None, pixel: dict) -> list[dict]:
+    try:
+        slot = int(slot)
+    except (TypeError, ValueError):
+        raise ValueError("槽位编号必须是 1–3")
+    if slot < 1 or slot > OUTFIT_SLOT_COUNT:
+        raise ValueError("槽位编号必须是 1–3")
+    if not isinstance(pixel, dict) or not pixel:
+        raise ValueError("当前装扮数据为空，无法保存")
+    slots = get_outfit_slots()
+    px = dict(DEFAULT_IDENTITY["pixel"])
+    px.update(pixel)
+    for key in ("skin", "top_color", "bottom_color", "shoes_color", "shoes_accent", "hair_color",
+                "hair_highlight_color", "headwear_color", "neckwear_color", "watch_color",
+                "headlamp_color", "sash_color", "cape_color"):
+        if key in px and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(px.get(key) or "")):
+            px[key] = DEFAULT_IDENTITY["pixel"][key]
+    if px.get("watch") not in ("garmin", "none"):
+        px["watch"] = "garmin"
+    if px.get("hair_highlight") not in ("none", "all", "left", "right"):
+        px["hair_highlight"] = "none"
+    if not isinstance(px.get("shoes_pattern"), list):
+        px["shoes_pattern"] = []
+    slots[slot - 1] = {
+        "slot": slot,
+        "name": (str(name or "").strip() or f"方案 {slot}")[:30],
+        "pixel": px,
+        "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    more_repo.set_event(OUTFIT_SLOTS_KEY, slots)
+    return slots
+
+
+def clear_outfit_slot(slot: int) -> list[dict]:
+    try:
+        slot = int(slot)
+    except (TypeError, ValueError):
+        raise ValueError("槽位编号必须是 1–3")
+    if slot < 1 or slot > OUTFIT_SLOT_COUNT:
+        raise ValueError("槽位编号必须是 1–3")
+    slots = get_outfit_slots()
+    slots[slot - 1] = {"slot": slot, "name": f"方案 {slot}", "pixel": None, "saved_at": None}
+    more_repo.set_event(OUTFIT_SLOTS_KEY, slots)
+    return slots
 
 
 def record_event(name: str) -> dict:
