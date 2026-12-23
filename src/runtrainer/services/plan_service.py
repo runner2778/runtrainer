@@ -6,7 +6,7 @@ VDOT 选取优先级：手动 > 目标成绩反推 > 近期 3 个月比赛成绩
 from __future__ import annotations
 
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from ..config import ENGINE_VERSION
 from ..db.repos import activity_repo, goal_repo, plan_repo, profile_repo
@@ -421,6 +421,19 @@ def wizard_context() -> dict:
             recent_vdot_source = "garmin_vo2max"
     month = activity_repo.list_activities((today - timedelta(days=28)).isoformat(), limit=1000)
     avg_km_4w = round(sum((act.get("distance_m") or 0) for act in month) / 1000 / 4, 1)
+    # 近 7 天负荷 / 近 4 周均值（参考 Garmin/COROS/华为的急慢性负荷护栏）
+    cutoff = datetime.now() - timedelta(days=7)
+    week_km = round(sum((act.get("distance_m") or 0) for act in month
+                        if act.get("start_ts") and datetime.fromtimestamp(act["start_ts"]) >= cutoff) / 1000, 1)
+    load_ratio = round(week_km / avg_km_4w, 2) if avg_km_4w else None
+    if load_ratio is None:
+        load_note = "数据不足，建议按体感保守起步"
+    elif load_ratio > 1.5:
+        load_note = f"近 7 天跑量偏高（约为近 4 周均值的 {load_ratio} 倍），建议先稳住周量并保留恢复日"
+    elif load_ratio < 0.6:
+        load_note = f"近 7 天跑量偏低（约为近 4 周均值的 {load_ratio} 倍），可从当前跑量平稳起步，避免突然加量"
+    else:
+        load_note = f"近 7 天负荷平稳（约为近 4 周均值的 {load_ratio} 倍），适合按计划渐进"
     # 训练时期智能判断（近 8 周强度与跑量分布）
     from ..domain.phase_estimator import suggest_phase
     from ..domain.workout_analysis import estimate_max_hr
@@ -434,7 +447,9 @@ def wizard_context() -> dict:
             | {"year_bests": a.get("year_bests") or [],
                "consistency": a.get("consistency")},
             "avg_weekly_km_4w": avg_km_4w, "min_weeks": MIN_WEEKS,
-            "phase_suggestion": phase_suggestion}
+            "phase_suggestion": phase_suggestion,
+            "load_guard": {"week_km_7d": week_km, "avg_weekly_km_4w": avg_km_4w,
+                           "ratio": load_ratio, "note": load_note}}
 
 
 def _resolve_vdot(distance_m: int, target_seconds, manual_vdot,
@@ -493,6 +508,27 @@ def _build_spec(params: dict) -> tuple[PlanSpec, list[str], str]:
     elif start_phase is not None and start_phase not in PHASE_ORDER:
         warns.append(f"未知训练时期 {start_phase}，已回退为完整周期")
         start_phase = None
+    # ---- 灵活度参数（Garmin/COROS/华为式：递增幅度、恢复周节奏、自定义训练日）----
+    raw_days = plan.get("training_days")
+    training_days = None
+    if isinstance(raw_days, (list, tuple)) and raw_days:
+        try:
+            training_days = tuple(sorted({int(x) for x in raw_days if 0 <= int(x) <= 6}))
+        except (TypeError, ValueError):
+            training_days = None
+    try:
+        ramp_pct = float(plan.get("ramp_pct")) if plan.get("ramp_pct") is not None else 0.10
+    except (TypeError, ValueError):
+        ramp_pct = 0.10
+    try:
+        recovery_every = int(plan.get("recovery_every") or 4)
+    except (TypeError, ValueError):
+        recovery_every = 4
+    avg4 = ctx.get("avg_weekly_km_4w")
+    if avg4 and base_km > float(avg4) * 1.3:
+        warns.append(
+            f"基础周跑量 {base_km:g} km 高于近 4 周平均 {avg4:g} km（约 {base_km / float(avg4):.1f} 倍）；"
+            f"参考 Garmin/COROS/华为的负荷管理，建议从近期均值 1.0–1.2 倍起步，周递增不超过 10–15%")
     spec = PlanSpec(
         goal_distance_m=distance_m, race_date=race_date, vdot=vdot_val,
         base_weekly_km=base_km, start_date=start_date,
@@ -506,11 +542,45 @@ def _build_spec(params: dict) -> tuple[PlanSpec, list[str], str]:
         double_mode=str(plan.get("double_mode") or "auto"),
         strength_days=int(plan.get("strength_days") or 0),
         pro_mode=bool(plan.get("pro_mode")),
+        ramp_pct=ramp_pct, recovery_every=recovery_every, training_days=training_days,
     )
     return spec, warns, source
 
 
+def _plan_check(res) -> dict:
+    """计划体检：轻松/高强度配比、最长单次、恢复周次数（参考佳明训练负荷/高驰/华为）。"""
+    runs = [w for w in res.workouts if w.kind not in ("STRENGTH", "RACE") and (w.distance_km or 0) > 0]
+    total = sum(w.distance_km or 0 for w in runs)
+    hard_kinds = {"T", "T1", "I", "R", "M", "TUNEUP"}
+    hard = sum(w.distance_km or 0 for w in runs
+               if w.kind in hard_kinds or (w.kind == "LR" and w.pace_zone == "M"))
+    easy_ratio = round(1.0 - hard / total, 3) if total else None
+    lr_max = max((w.distance_km or 0 for w in res.workouts if w.kind == "LR"), default=0.0)
+    easy_max = max((w.duration_min or 0 for w in res.workouts
+                    if w.kind in ("E", "RECOVERY")), default=0.0)
+    taper_weeks = int(res.phase_weeks.get("taper", 0) or 0)
+    step = int(res.recovery_every or 4)
+    recovery_weeks = sum(1 for w in range(max(0, res.total_weeks - taper_weeks))
+                         if w % step == step - 1)
+    tips: list[str] = []
+    if easy_ratio is not None and easy_ratio < 0.75:
+        tips.append(f"轻松/恢复跑占比约 {easy_ratio * 100:.0f}%（低于 75%），高强度偏多，建议增加轻松日或降低质量课量")
+    if easy_max > 120:
+        tips.append(f"存在 {easy_max:.0f} 分钟的轻松跑，建议缩短单次轻松跑")
+    return {
+        "easy_ratio": easy_ratio,
+        "longest_run_km": round(lr_max, 1),
+        "max_easy_min": round(easy_max, 1),
+        "recovery_weeks": recovery_weeks,
+        "ramp_pct": round(res.ramp_pct * 100, 1),
+        "recovery_every": step,
+        "warnings": tips,
+    }
+
+
 def _payload(res, source: str, extra_warnings: list[str]) -> dict:
+    check = _plan_check(res)
+    check_tips = check.pop("warnings", [])
     return {
         "start_date": res.start_date.isoformat(), "race_date": res.race_date.isoformat(),
         "total_weeks": res.total_weeks, "phase_weeks": res.phase_weeks,
@@ -520,7 +590,8 @@ def _payload(res, source: str, extra_warnings: list[str]) -> dict:
         "weekly_km": res.weekly_km,
         "pace_table": vd.pace_table(res.vdot),
         "equivalent_times": vd.equivalent_times(res.vdot),
-        "warnings": extra_warnings + res.warnings,
+        "plan_check": check,
+        "warnings": extra_warnings + res.warnings + check_tips,
         "workouts": [w.to_row() for w in res.workouts],
     }
 

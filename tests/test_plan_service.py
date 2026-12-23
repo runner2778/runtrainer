@@ -242,3 +242,37 @@ def test_quick_assessment_tolerates_corrupt_cache():
     assert plan_service.quick_assessment_cached() is None
     assert kv_repo.get_app_state(plan_service.QUICK_KEY) is None
 
+
+
+# ---------- 计划灵活度与体检（参考 Garmin/COROS/华为）----------
+
+def test_flexible_plan_options_and_plan_check():
+    params = _params(race_in_days=90, vdot=50, distance_m=21097, base_km=50)
+    params["plan"].update({"run_days": 5, "long_run_weekday": 6,
+                           "training_days": [0, 2, 4, 6], "ramp_pct": 0.05,
+                           "recovery_every": 3, "strength_days": 1})
+    p = plan_service.preview_plan(params)
+    chk = p["plan_check"]
+    assert chk["ramp_pct"] == 5.0 and chk["recovery_every"] == 3
+    assert chk["recovery_weeks"] >= 1 and chk["longest_run_km"] > 0
+    assert chk["easy_ratio"] is not None
+    # 所有非比赛周课程只落在自定义训练日（周一/三/五/日）
+    last_week = (dates.today() + timedelta(days=90)).isocalendar()[1]
+    for w in p["workouts"]:
+        if w["kind"] == "RACE":
+            continue
+        from datetime import date
+        wd = date.fromisoformat(w["date"]).weekday()
+        assert wd in (0, 2, 4, 6), w
+    # 周量曲线按 2+1 与 5% 递进：第 3 周（index 2）为减量周
+    assert p["weekly_km"][2] < p["weekly_km"][1]
+
+
+def test_load_guard_context_and_volume_warning():
+    _seed_race(20, 5000, 22 * 60)
+    ctx = plan_service.wizard_context()
+    assert "load_guard" in ctx and ctx["load_guard"]["avg_weekly_km_4w"] > 0
+    assert ctx["load_guard"]["note"]
+    params = _params(race_in_days=80, vdot=50, base_km=120)
+    p = plan_service.preview_plan(params)
+    assert any("近 4 周平均" in w for w in p["warnings"])

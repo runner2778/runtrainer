@@ -105,14 +105,44 @@ const HTML = `
         <div class="form-row"><label>基础周跑量 (km)</label>
           <input type="number" x-model="form.base_weekly_km" min="10" max="150" step="0.5">
           <p class="wizard-hint" x-show="ctx.avg_weekly_km_4w">近 4 周平均 <b x-text="ctx.avg_weekly_km_4w"></b> km
-            <a href="#" @click.prevent="form.base_weekly_km = ctx.avg_weekly_km_4w">使用</a></p></div>
+            <a href="#" @click.prevent="form.base_weekly_km = ctx.avg_weekly_km_4w">使用</a></p>
+          <p class="wizard-hint" x-show="ctx.load_guard && ctx.load_guard.note" x-text="ctx.load_guard ? ctx.load_guard.note : ''"></p></div>
         <div class="form-row"><label>每周训练天数</label>
           <select x-model="form.run_days">
-            <option :value="4">4 天</option><option :value="5">5 天</option><option :value="6">6 天</option>
+            <option :value="4">4 天</option><option :value="5">5 天</option><option :value="6">6 天</option><option :value="7">7 天（每天跑）</option>
           </select></div>
-        <div class="form-row"><label>长距离日</label>
+        <div class="form-row"><label>长距离日（按真实星期）</label>
           <select x-model="form.long_run_weekday">
-            <option :value="6">周日</option><option :value="5">周六</option><option :value="0">周一</option>
+            <option :value="0">周一</option><option :value="1">周二</option><option :value="2">周三</option>
+            <option :value="3">周四</option><option :value="4">周五</option><option :value="5">周六</option><option :value="6">周日</option>
+          </select></div>
+        <div class="form-row"><label>训练日安排</label>
+          <select x-model="form.trainingDaysMode" @change="onDaysModeChange()">
+            <option value="auto">自动（按每周训练天数）</option>
+            <option value="custom">自定义训练日（按我实际能跑的日子）</option>
+          </select>
+          <div class="flex mt8" style="gap:10px;flex-wrap:wrap" x-show="form.trainingDaysMode === 'custom'">
+            <label class="more-check"><input type="checkbox" x-model="form.trainingDays" :value="0"> 周一</label>
+            <label class="more-check"><input type="checkbox" x-model="form.trainingDays" :value="1"> 周二</label>
+            <label class="more-check"><input type="checkbox" x-model="form.trainingDays" :value="2"> 周三</label>
+            <label class="more-check"><input type="checkbox" x-model="form.trainingDays" :value="3"> 周四</label>
+            <label class="more-check"><input type="checkbox" x-model="form.trainingDays" :value="4"> 周五</label>
+            <label class="more-check"><input type="checkbox" x-model="form.trainingDays" :value="5"> 周六</label>
+            <label class="more-check"><input type="checkbox" x-model="form.trainingDays" :value="6"> 周日</label>
+          </div>
+          <p class="wizard-hint" x-show="form.trainingDaysMode === 'custom'">至少勾选 4 个训练日；长距离日/质量课优先落在所选训练日内；若所选长距离日未勾选，会自动改到训练日最后一天。</p></div>
+        <div class="form-row"><label>周量递增幅度（参考佳明/高驰/华为负荷护栏）</label>
+          <select x-model.number="form.ramp_pct">
+            <option :value="0.05">保守 +5%（更稳）</option>
+            <option :value="0.08">稳健 +8%</option>
+            <option :value="0.10">标准 +10%（默认）</option>
+            <option :value="0.12">积极 +12%</option>
+          </select></div>
+        <div class="form-row"><label>减量恢复周节奏</label>
+          <select x-model.number="form.recovery_every">
+            <option :value="3">2 周递增 + 1 周减量（每 3 周恢复）</option>
+            <option :value="4">3 周递增 + 1 周减量（默认）</option>
+            <option :value="5">4 周递增 + 1 周减量（每 5 周恢复）</option>
           </select></div>
         <div class="form-row" x-show="!form.pro_mode"><label>一天两练（每周几天）</label>
           <select x-model="form.double_days">
@@ -284,7 +314,17 @@ const HTML = `
         </div>
         <p class="muted" x-show="preview.start_phase">起点时期：<b x-text="PHASE_LABELS[preview.start_phase]"></b>（此前时期已截断，不再重复铺课）</p>
         <p class="muted">基础 <span x-text="preview.base_weekly_km"></span> km → 峰值
-          <span x-text="preview.peak_weekly_km"></span> km；每 3 周 +10%，第 4 周减量 20%。</p>
+          <span x-text="preview.peak_weekly_km"></span> km；周量递增约
+          <span x-text="preview.plan_check ? preview.plan_check.ramp_pct : 10"></span>%，每
+          <span x-text="preview.plan_check ? preview.plan_check.recovery_every : 4"></span> 周安排 1 周减量 20%。</p>
+        <template x-if="preview.plan_check">
+          <div class="grid cols-4 mt8">
+            <div class="stat"><b>轻松占比</b><span x-text="preview.plan_check.easy_ratio != null ? Math.round(preview.plan_check.easy_ratio * 100) + '%' : '—'"></span></div>
+            <div class="stat"><b>最长长距离</b><span x-text="preview.plan_check.longest_run_km + ' km'"></span></div>
+            <div class="stat"><b>最长轻松跑</b><span x-text="preview.plan_check.max_easy_min + ' 分钟'"></span></div>
+            <div class="stat"><b>恢复周</b><span x-text="preview.plan_check.recovery_weeks + ' 次'"></span></div>
+          </div>
+        </template>
         <h3 class="mt16">课表预览（前 2 周）</h3>
         <template x-for="wk in [0, 1]" :key="wk">
           <div class="mt8">
@@ -335,6 +375,8 @@ export function initGoal() {
       run_days: 5, long_run_weekday: 6, vdotMode: 'auto', manualVdot: 40,
       phaseMode: 'auto', startPhase: null,
       double_days: 0, double_mode: 'auto', strength_days: 0, pro_mode: false,
+      ramp_pct: 0.10, recovery_every: 4,
+      trainingDaysMode: 'auto', trainingDays: [1, 3, 5, 6],
     },
     preview: null,
     loading: false,
@@ -379,6 +421,11 @@ export function initGoal() {
       if (ok) this.ctx = data;
     },
 
+    onDaysModeChange() {
+      if (this.form.trainingDaysMode === 'custom' && (!this.form.trainingDays || !this.form.trainingDays.length)) {
+        this.form.trainingDays = [1, 3, 5, 6];
+      }
+    },
     next1() {
       if (!this.form.race_date) this.resetRaceDate();
       this.step = 2;
@@ -387,6 +434,9 @@ export function initGoal() {
       if (!this.form.race_date) { this.$dispatch('toast', { text: '请选择比赛日期' }); return; }
       if (!this.form.base_weekly_km || this.form.base_weekly_km < 10) {
         this.$dispatch('toast', { text: '周跑量至少 10km' }); return;
+      }
+      if (this.form.trainingDaysMode === 'custom' && (!this.form.trainingDays || this.form.trainingDays.length < 4)) {
+        this.$dispatch('toast', { text: '自定义训练日至少勾选 4 天' }); return;
       }
       this.step = 3;
       this.preview = null;
@@ -410,6 +460,8 @@ export function initGoal() {
           start_phase: this.form.phaseMode === 'manual' ? (this.form.startPhase || null) : 'auto',
           double_days: this.form.double_days, double_mode: this.form.double_mode,
           strength_days: this.form.strength_days, pro_mode: this.form.pro_mode ? 1 : 0,
+          ramp_pct: this.form.ramp_pct, recovery_every: this.form.recovery_every,
+          training_days: this.form.trainingDaysMode === 'custom' ? this.form.trainingDays : null,
         },
       };
     },

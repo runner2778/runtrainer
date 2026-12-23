@@ -63,7 +63,9 @@ def test_empty_db_no_plan(monkeypatch):
 def test_with_plan_and_data(monkeypatch, plan):
     p, ws = plan
     # 取计划内一个真实课日（有跑量的课）作为「今天」
-    run_day = next(w for w in ws if (w.get("distance_km") or 0) > 0)
+    # 取计划开始之后的一个真实课日（真实星期对齐后计划首日也可能就是训练日，进度需 >0）
+    run_day = next(w for w in ws
+                   if (w.get("distance_km") or 0) > 0 and w["date"] > p["start_date"])
     today = dates.date.fromisoformat(run_day["date"])
     _patch_today(monkeypatch, today)
 

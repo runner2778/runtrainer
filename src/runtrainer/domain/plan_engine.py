@@ -65,6 +65,10 @@ class PlanSpec:
     double_mode: str = "auto"          # threshold=双阈值拆分 / easy=强度后放松跑 / auto=按阶段自动
     strength_days: int = 0             # 每周力量课次数（0–2，穿插在轻松填充日）
     pro_mode: bool = False             # 职业双练模式：休息日轻松跑单练，其余每天两练
+    # ---- 计划灵活度（参考 Garmin / COROS / 华为训练计划的节奏与日程选项） ----
+    ramp_pct: float = 0.10             # 周跑量递增比例（默认 10%，安全范围 0–15%）
+    recovery_every: int = 4            # 每几周一个减量恢复周（默认 3 周递增 + 1 周减量；可 3–5）
+    training_days: tuple[int, ...] | None = None  # 自定义训练日（0=周一…6=周日）；None=按 run_days 自动
 
 
 @dataclass
@@ -111,6 +115,8 @@ class PlanResult:
     workouts: list
     warnings: list
     start_phase: str | None = None
+    ramp_pct: float = 0.10
+    recovery_every: int = 4
 
 
 def allocate_phases(weeks: int, start_phase: str | None = None) -> dict:
@@ -149,17 +155,23 @@ def allocate_phases(weeks: int, start_phase: str | None = None) -> dict:
     return alloc
 
 
-def weekly_km_targets(weeks: int, base: float, peak: float, taper_weeks: int) -> list[float]:
-    """3+1 递增：3 周 +10%（封顶），第 4 周 -20%；taper 末段 80/60/40%·峰值。"""
+def weekly_km_targets(weeks: int, base: float, peak: float, taper_weeks: int,
+                      ramp_pct: float = 0.10, recovery_every: int = 4) -> list[float]:
+    """周期化周量曲线：默认 3 周递增 + 第 4 周减量 20%；taper 末段 80/60/40%·峰值。
+
+    参考 Garmin/COROS/华为的 3+1 或 2+1 节奏：ramp_pct 控制周递增幅度，
+    recovery_every 控制每几周安排一次恢复周（恢复周量 -20%）。
+    """
     out = []
     level = min(base, peak)
+    step = max(3, min(5, int(recovery_every)))
     for w in range(weeks):
         if w >= weeks - taper_weeks:
             back = weeks - 1 - w
             out.append(round(peak * {0: 0.4, 1: 0.6}.get(back, 0.8), 1))
-        elif w % 4 == 3:
+        elif w % step == step - 1:
             out.append(round(level * 0.8, 1))
-            level = min(level * 1.1, peak)
+            level = min(level * (1.0 + ramp_pct), peak)
         else:
             out.append(round(min(level, peak), 1))
     return out
@@ -190,8 +202,18 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
     if strength_days != spec.strength_days:
         warnings.append(f"每周力量课次数已钳制到 {strength_days}（0–2）")
 
-    lr_wd = spec.long_run_weekday if 0 <= spec.long_run_weekday <= 6 else 6
-    if lr_wd != spec.long_run_weekday:
+    # 周量递增与恢复周节奏（参考 Garmin/COROS/华为安全护栏：递增上限 15%，恢复周 3–5 周一次）
+    ramp_pct = float(spec.ramp_pct) if spec.ramp_pct is not None else 0.10
+    if not (0.0 <= ramp_pct <= 0.15):
+        warnings.append(f"周量递增 {ramp_pct * 100:.0f}% 超出 0–15% 安全范围，已钳制")
+        ramp_pct = min(0.15, max(0.0, ramp_pct))
+    recovery_every = int(spec.recovery_every) if spec.recovery_every else 4
+    if recovery_every != max(3, min(5, recovery_every)):
+        warnings.append("恢复周节奏已限制在每 3–5 周一次")
+        recovery_every = max(3, min(5, recovery_every))
+
+    lr_cal = spec.long_run_weekday if 0 <= spec.long_run_weekday <= 6 else 6
+    if lr_cal != spec.long_run_weekday:
         warnings.append("长距离日不在有效范围内，已回退到周日")
 
     min_w = MIN_WEEKS[dist]
@@ -206,10 +228,35 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
         warnings.append(f"备赛周期 {weeks} 周少于该距离建议的 {min_w} 周，计划强度会较为紧凑")
 
     start = spec.race_date - timedelta(days=weeks * 7 - 1)   # 末周最后一天 = 比赛日
+    start_wd = start.weekday()                              # 周框架首日的真实星期（0=周一）
+
+    def _rel(cal_wd: int) -> int:
+        """真实星期（0=周一…6=周日）→ 当前周框架内的天索引（0=首日…6=末日前）"""
+        return (int(cal_wd) - start_wd) % 7
+
     if spec.race_date.weekday() != 6:
         warnings.append(
-            "比赛日期不是周日，课表周框架随比赛日平移：长距离安排在比赛日前一天，"
-            "比赛周前两天安排休息")
+            "比赛日期不是周日：课表按真实星期安排训练日（长距离仍落在你所选的星期），"
+            "比赛周前两天安排休息并按比赛日收尾")
+
+    # ---- 自定义训练日（Garmin/COROS/华为式：按你实际能跑的日子排课）----
+    custom_rel: set[int] = set()
+    if spec.training_days:
+        try:
+            clean = sorted({int(d) for d in spec.training_days if 0 <= int(d) <= 6})
+        except (TypeError, ValueError):
+            clean = []
+        if len(clean) >= 4:
+            custom_rel = {_rel(d) for d in clean}
+        elif clean:
+            warnings.append("自定义训练日少于 4 天，已回退为按「每周训练天数」自动安排")
+
+    lr_wd = _rel(lr_cal)
+    if custom_rel and lr_wd not in custom_rel:
+        # 长距离日不在训练日集合中：选最后一个可用训练日（优先不是比赛日 wd6）替代
+        cands = sorted(r for r in custom_rel if r != 6) or sorted(custom_rel)
+        lr_wd = cands[-1] if cands else lr_wd
+        warnings.append("所选长距离日不在自定义训练日中，已改到训练日内的最后一天")
 
     cap = PEAK_CAP[dist]
     peak = min(cap, spec.base_weekly_km * 1.5)
@@ -227,12 +274,29 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
         offsets[p] = acc
         acc += phase_weeks[p]
     taper_weeks = phase_weeks["taper"]
-    targets = weekly_km_targets(weeks, base, peak, taper_weeks)
+    targets = weekly_km_targets(weeks, base, peak, taper_weeks,
+                                ramp_pct=ramp_pct, recovery_every=recovery_every)
 
     # ---- 职业双练模式（效仿职业运动员）：休息日轻松跑单练，其余每天两练 ----
     # 第二练/休息日轻松跑带来固定跑量增量（7 天 × ~30 分钟轻松跑）。课表内配速、
     # 容量护栏与填充跑量仍按原目标曲线约束（第二练不计入），周量展示在返回处上浮。
     pro_extra = pro_extra_km(vdot_val) if spec.pro_mode else 0.0
+
+    # 默认休息日：按真实星期（周一/周五等），再映射到周框架；与自定义训练日互斥
+    rest_cal: set[int] = set()
+    if run_days <= 4:
+        rest_cal = {0, 4, 3}
+    elif run_days == 5:
+        rest_cal = {0, 4}
+    elif run_days == 6:
+        rest_cal = {0}
+    else:                          # 7 天：不设固定休息日
+        rest_cal = set()
+    default_rest_rel = {_rel(d) for d in rest_cal}
+    if custom_rel:
+        custom_rest_rel = set(range(7)) - custom_rel
+    else:
+        custom_rest_rel = None
 
     cls = distance_class(dist)
     paces = vd.pace_table(vdot_val)
@@ -318,28 +382,41 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
                 lr_tpl = lr_template("base", 0, dist)
                 m_block = 0.0
 
-        # ---- 休息日 ----
-        rest_days = {0}
-        if run_days <= 5:
-            rest_days.add(4)
-        if run_days <= 4:
-            rest_days.add(3)
+        # ---- 质量日槽位（Q1 优先周三 / Q2 优先周六，按真实星期映射；与 LR 冲突时错开）----
+        q1_wd, q2_wd = _rel(2), _rel(5)
+        if custom_rel:
+            # 自定义训练日：在可用训练日里给质量课挑位置（避开长距离日）
+            avail = [r for r in sorted(custom_rel) if r != lr_wd]
+            if q1_wd not in custom_rel or q1_wd == lr_wd:
+                q1_wd = avail[0] if avail else q1_wd
+            if q2_wd not in custom_rel or q2_wd in (lr_wd, q1_wd):
+                rest_avail = [r for r in avail if r != q1_wd]
+                q2_wd = rest_avail[-1] if rest_avail else q2_wd
+        else:
+            if lr_wd == q1_wd:
+                q1_wd = (q1_wd + 1) % 7
+            if lr_wd == q2_wd:
+                q2_wd = (q2_wd - 1) % 7
+            if q2_wd == q1_wd:
+                q2_wd = (q2_wd - 1) % 7
+
+        # ---- 休息日（真实星期对齐 / 自定义训练日）----
+        rest_days = set(custom_rest_rel) if custom_rest_rel is not None else set(default_rest_rel)
         if is_race_week:
             rest_days |= {4, 5}
+        else:
+            # 用户指定的长距离日 / 质量课日优先于自动休息日：落在自动休息日时自动转为训练日
+            if lr_tpl and lr_wd in rest_days:
+                rest_days.discard(lr_wd)
+            if q1_tpl and q1_wd in rest_days:
+                rest_days.discard(q1_wd)
+            if q2_tpl and q2_wd in rest_days:
+                rest_days.discard(q2_wd)
         # 职业双练模式：休息日改为轻松跑单练（减量/比赛周除外）
         rest_easy_wds: set[int] = set()
         if spec.pro_mode and not is_race_week and not is_taper:
             rest_easy_wds = set(rest_days)
             rest_days = set()
-
-        # ---- 质量日槽位（Q1 周三 / Q2 周六，与 LR 冲突时后移）----
-        q1_wd, q2_wd = 2, 5
-        if lr_wd == q1_wd:
-            q1_wd = 3
-        if lr_wd == q2_wd:
-            q2_wd = 4
-        if q2_wd == q1_wd:
-            q2_wd = 4
 
         # ---- 一天两练（slot=2）----
         # 职业双练模式（效仿职业运动员）：休息日轻松跑单练，其余所有训练日两练
@@ -360,7 +437,7 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
         extra_slot2: dict[int, Template] = {}   # 职业模式：质量日以外日子的第二练
         if spec.pro_mode:
             if not is_race_week and not is_taper:
-                split_ok = double_mode in ("threshold", "auto") and w % 4 != 3
+                split_ok = double_mode in ("threshold", "auto") and w % recovery_every != recovery_every - 1
                 for wd in range(7):
                     if wd in rest_easy_wds:
                         continue
@@ -376,7 +453,7 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
                             q2_slot2 = DBL_EASY
                     else:
                         extra_slot2[wd] = DBL_EASY
-        elif double_days and not is_race_week and not is_taper and w % 4 != 3:
+        elif double_days and not is_race_week and not is_taper and w % recovery_every != recovery_every - 1:
             if double_days >= 2:
                 q2_tpl, q2_slot2 = _pair(q2_tpl)
                 q1_tpl, q1_slot2 = _pair(q1_tpl)
@@ -417,19 +494,23 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
 
         # ---- 力量课（穿插在轻松填充日，不占跑量；比赛周/减量周不排）----
         # 保留至少 1 个纯跑填充日兜住周跑量；候选日即后续的填充日
+        # 比赛周没有 LR 课，此时长距离日变回普通可训练日（否则会因被排除而漏排课）
+        lr_day = lr_wd if lr_tpl else -1
+        q1_day = q1_wd if q1_tpl else -1
+        q2_day = q2_wd if q2_tpl else -1
         strength_wds: list[int] = []
         if strength_days and not is_race_week and not is_taper:
             cands = [wd for wd in range(7)
                      if wd not in rest_days and wd not in rest_easy_wds
-                     and wd not in (q1_wd, q2_wd, lr_wd)]
+                     and wd not in (q1_day, q2_day, lr_day)]
             strength_wds = cands[:min(strength_days, max(0, len(cands) - 1))]
 
         # ---- 填充日（恢复跑 + 动态轻松跑分摊剩余跑量）----
         filler_wds = [wd for wd in range(7)
                       if wd not in rest_days and wd not in rest_easy_wds
-                      and wd not in (q1_wd, q2_wd, lr_wd)
+                      and wd not in (q1_day, q2_day, lr_day)
                       and wd not in strength_wds]
-        down_week = (not is_taper and not is_race_week and w % 4 == 3)
+        down_week = (not is_taper and not is_race_week and w % recovery_every == recovery_every - 1)
         # down 周仍按 -20% 目标量精确填充（用轻松跑）；比赛周填充用恢复跑
         rec_wds = [wd for wd in filler_wds if is_race_week]
         dyn_wds = [wd for wd in filler_wds if wd not in rec_wds]
@@ -568,6 +649,7 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
         weekly_km=[round(t + pro_extra, 1) if w < weeks - taper_weeks else t
                    for w, t in enumerate(targets)],
         workouts=workouts, warnings=warnings, start_phase=spec.start_phase,
+        ramp_pct=ramp_pct, recovery_every=recovery_every,
     )
 
 

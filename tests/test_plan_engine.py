@@ -266,8 +266,8 @@ def test_vdot_out_of_range_clamped():
     assert any("钳制" in x for x in res.warnings)
 
 
-def test_saturday_race_shifts_frame_with_warning():
-    """非周日比赛：周框架随比赛日平移（长距离挪到周六），并给出提示。"""
+def test_saturday_race_weekday_aligned_with_warning():
+    """非周日比赛：训练日按真实星期对齐（选周日则长距离在周日），比赛周前两天休息。"""
     res = generate_plan(_spec(race_date=date(2026, 12, 19)))
     assert any("不是周日" in x for x in res.warnings)
     race = [w for w in res.workouts if w.kind == "RACE"]
@@ -278,7 +278,7 @@ def test_saturday_race_shifts_frame_with_warning():
             assert not any(w.kind == "LR" for w in ws)
             continue
         lrs = [w for w in ws if w.kind == "LR"]
-        assert len(lrs) == 1 and lrs[0].date.weekday() == 5
+        assert len(lrs) == 1 and lrs[0].date.weekday() == 6
     # 比赛前两天（周四/周五）休息，比赛周其余课为轻松课
     rw = weeks[res.total_weeks - 1]
     assert not any(w.date in (date(2026, 12, 17), date(2026, 12, 18)) for w in rw)
@@ -691,3 +691,77 @@ def test_filler_easy_cap_across_configs(base_km, pro):
     res = generate_plan(spec)
     assert max((w.duration_min or 0) for w in res.workouts
                if w.kind in ("E", "RECOVERY")) <= 90.01
+
+
+# ---------- 计划灵活度（参考 Garmin / COROS / 华为） ----------
+
+def test_long_run_weekday_real_calendar_when_race_not_sunday():
+    """比赛日不是周日时，长距离仍按用户所选真实星期落地（不再随周框架漂移）。"""
+    res = generate_plan(_spec(race_date=date(2027, 3, 10), long_run_weekday=5,
+                              start_date=date(2026, 11, 12), vdot=59.8,
+                              base_weekly_km=60, target_seconds=4620,
+                              start_phase="final", run_days=6))
+    lrs = [w for w in res.workouts if w.kind == "LR"]
+    assert lrs and all(w.date.weekday() == 5 for w in lrs)
+
+
+@pytest.mark.parametrize("wd", [0, 2, 4, 5, 6])
+def test_long_run_weekday_all_options(wd):
+    res = generate_plan(_spec(long_run_weekday=wd))
+    lrs = [w for w in res.workouts if w.kind == "LR"]
+    assert lrs and all(w.date.weekday() == wd for w in lrs)
+
+
+def test_custom_training_days_respected():
+    """自定义训练日（周一/三/五/日）：所有非比赛周课程只落在所选星期上。"""
+    days = (0, 2, 4, 6)   # 周一、周三、周五、周日
+    res = generate_plan(_spec(training_days=days, strength_days=2))
+    weeks = _weeks_of(res)
+    for wi, ws in weeks.items():
+        if wi == res.total_weeks - 1:
+            continue
+        assert all(w.date.weekday() in days for w in ws), f"week {wi} 出现训练日外的课程"
+        lrs = [w for w in ws if w.kind == "LR"]
+        assert len(lrs) == 1 and lrs[0].date.weekday() == 6
+    res2 = generate_plan(_spec(training_days=(0, 2, 4)))
+    assert any("少于 4 天" in x for x in res2.warnings)
+
+
+def test_run_days_7_no_rest_day():
+    res = generate_plan(_spec(run_days=7))
+    weeks = _weeks_of(res)
+    full = [ws for wi, ws in weeks.items() if wi < res.total_weeks - 1]
+    for ws in full:
+        assert len({w.date.weekday() for w in ws}) == 7
+
+
+def test_ramp_pct_and_recovery_cadence():
+    """周量递增与恢复周节奏可调：2+1 + 5% 与默认 3+1 + 10% 曲线不同。"""
+    from runtrainer.domain.plan_engine import weekly_km_targets
+    default = weekly_km_targets(8, 40, 60, 0)
+    custom = weekly_km_targets(8, 40, 60, 0, ramp_pct=0.05, recovery_every=3)
+    assert default == [40, 40, 40, 32.0, 44.0, 44.0, 44.0, 35.2]
+    assert custom[:3] == [40, 40, 32.0]
+    assert abs(custom[3] - 42.0) < 0.01
+    assert abs(custom[5] - 42.0 * 0.8) < 0.01
+    res = generate_plan(_spec(ramp_pct=0.5, recovery_every=12))
+    assert res.ramp_pct == 0.15 and res.recovery_every == 5
+    assert any("递增" in x and "钳制" in x for x in res.warnings)
+    assert any("恢复周节奏" in x for x in res.warnings)
+
+
+def test_flexible_options_keep_pro_mode_and_double_sessions():
+    """新增灵活度不破坏职业双练：自定义节奏 + 真实星期下仍保留双阈值与二练。"""
+    res = generate_plan(_spec(
+        pro_mode=True, strength_days=2, base_weekly_km=80, vdot=55,
+        target_seconds=4620, start_date=date(2026, 11, 12),
+        race_date=date(2027, 3, 10), long_run_weekday=5, run_days=6,
+        start_phase="final", ramp_pct=0.08, recovery_every=3))
+    by_date = _by_date(res)
+    assert any(len(ws) == 2 for ws in by_date.values())
+    assert any(len(ws) == 2 and ws[0].kind == "T1" and ws[1].kind in ("T", "I")
+               for ws in by_date.values())
+    assert max((w.duration_min or 0) for w in res.workouts
+               if w.kind in ("E", "RECOVERY")) <= 90.01
+    lrs = [w for w in res.workouts if w.kind == "LR"]
+    assert lrs and all(w.date.weekday() == 5 for w in lrs)
