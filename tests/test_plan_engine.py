@@ -643,3 +643,51 @@ def test_recovery_workouts_share_easy_band():
     # 质量课不受影响：T 仍单锚点
     ts = [w for w in res.workouts if w.kind == "T"]
     assert ts and all(w.pace_zone == "T" and w.pace_slow_s_km == t["T"] for w in ts)
+
+
+def test_high_volume_pro_mode_easy_run_is_capped():
+    """回归：高周量 + 职业双练 + 力量日时，剩余跑量曾被全塞进唯一填充日，
+    出现 3–4 小时「轻松跑」（如 46.2km/222min）。动态轻松跑必须有 90 分钟硬上限。"""
+    spec = _spec(pro_mode=True, strength_days=2, base_weekly_km=131.3, vdot=59.8,
+                 target_seconds=4620, start_date=date(2026, 11, 12),
+                 race_date=date(2027, 3, 10), long_run_weekday=5, run_days=6,
+                 start_phase="final")
+    res = generate_plan(spec)
+    easy_durations = [w.duration_min or 0 for w in res.workouts if w.kind in ("E", "RECOVERY")]
+    assert easy_durations
+    assert max(easy_durations) <= 90.01, f"轻松/恢复跑不应超过 90 分钟，最大 {max(easy_durations)}"
+    # 所有周都应有可执行的实际跑量（不能因为上限把周课表清空/塌掉）
+    for wi, ws in _weeks_of(res).items():
+        if wi >= res.total_weeks - 2:
+            continue
+        km = sum(w.distance_km or 0 for w in ws)
+        assert km >= res.weekly_km[wi] * 0.75, f"week {wi}: {km:.1f} vs {res.weekly_km[wi]}"
+        assert km <= res.weekly_km[wi] * 1.25, f"week {wi}: {km:.1f} vs {res.weekly_km[wi]}"
+
+
+def test_quality_double_sessions_are_counted_for_pro_mode_balance():
+    """职业模式：质量日第二练（双阈值下午段 T/I）是主训练量，必须计入周量平衡；
+    不能把它漏出 used 后把省下的跑量再堆给填充日。"""
+    spec = _spec(pro_mode=True, strength_days=2, base_weekly_km=131.3, vdot=59.8,
+                 target_seconds=4620, start_date=date(2026, 11, 12),
+                 race_date=date(2027, 3, 10), long_run_weekday=5, run_days=6,
+                 start_phase="final")
+    res = generate_plan(spec)
+    by_date = _by_date(res)
+    # 双阈值拆分日存在，且下午段按计划保留（T / I）
+    assert any(len(ws) == 2 and ws[0].kind == "T1" and ws[1].kind in ("T", "I")
+               for ws in by_date.values())
+    # 没有任何 3 小时以上的轻松/恢复跑
+    assert not [w for w in res.workouts if w.kind in ("E", "RECOVERY") and (w.duration_min or 0) > 90.01]
+
+
+@pytest.mark.parametrize("base_km", [60, 85, 131.3])
+@pytest.mark.parametrize("pro", [False, True])
+def test_filler_easy_cap_across_configs(base_km, pro):
+    spec = _spec(pro_mode=pro, strength_days=2, base_weekly_km=base_km, vdot=59.8,
+                 target_seconds=4620, start_date=date(2026, 11, 12),
+                 race_date=date(2027, 3, 10), long_run_weekday=5, run_days=6,
+                 start_phase="final")
+    res = generate_plan(spec)
+    assert max((w.duration_min or 0) for w in res.workouts
+               if w.kind in ("E", "RECOVERY")) <= 90.01

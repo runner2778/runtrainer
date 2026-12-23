@@ -25,6 +25,8 @@ PHASE_RATIOS = {"base": 0.35, "early": 0.20, "transition": 0.18, "final": 0.15, 
 DISTANCES = (5000, 10000, 21097, 42195)
 MIN_WEEKS = {5000: 8, 10000: 8, 21097: 12, 42195: 12}
 PEAK_CAP = {5000: 60.0, 10000: 75.0, 21097: 85.0, 42195: 110.0}
+# 动态填充轻松跑单次上限：避免高周量/职业双练模式下把剩余跑量全部塞进一天（曾出现 3–4 小时轻松跑）
+MAX_EASY_FILLER_MIN = 90.0
 TUNEUP_KM = {"5K": 3.0, "10K": 4.0, "HM": 5.0, "FM": 5.0}
 
 DIST_LABEL = {5000: "5K", 10000: "10K", 21097: "半马", 42195: "全马"}
@@ -402,10 +404,16 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
                (q1_stats["total_km"] if q1_stats else 0) + \
                (q2_stats["total_km"] if q2_stats else 0)
         if not spec.pro_mode:
-            # 普通模式的二练计入周量平衡；职业模式二练/休息日轻松跑是叠加跑量，
-            # 不计入 used（填充按原目标曲线分配，避免质量日二练吃满预算挤掉填充日）
+            # 普通模式的二练计入周量平衡
             used += (q1s2_stats["total_km"] if q1s2_stats else 0) + \
                     (q2s2_stats["total_km"] if q2s2_stats else 0)
+        else:
+            # 职业模式：质量日的第二练（双阈值下段 T/I 等）属于主训练量，必须计入 used；
+            # 只有轻松类二练/原休息日 30 分钟跑才属于 pro_extra 固定增量（不计入主目标）。
+            if q1_slot2 is not None and getattr(q1_slot2, "is_quality", False):
+                used += q1s2_stats["total_km"] if q1s2_stats else 0
+            if q2_slot2 is not None and getattr(q2_slot2, "is_quality", False):
+                used += q2s2_stats["total_km"] if q2s2_stats else 0
 
         # ---- 力量课（穿插在轻松填充日，不占跑量；比赛周/减量周不排）----
         # 保留至少 1 个纯跑填充日兜住周跑量；候选日即后续的填充日
@@ -527,13 +535,20 @@ def generate_plan(spec: PlanSpec) -> PlanResult:
                         _append_extra(wd, slot_=1, title="轻松跑 30 分钟")
                         continue
                     km = max(3.0, dyn_each)
-                    minutes = km * paces["E"]["slow_s_km"] / 60.0
+                    e_slow = paces["E"]["slow_s_km"]
+                    # 单次动态轻松跑硬上限 90 分钟：剩余跑量超过上限时不再往一天里硬塞，
+                    # 宁可当日留出余量，也不排 3–4 小时的「轻松跑」。
+                    max_km = MAX_EASY_FILLER_MIN * 60.0 / e_slow
+                    if km > max_km:
+                        km = max_km
+                    minutes = km * e_slow / 60.0
+                    minutes = max(1.0, min(MAX_EASY_FILLER_MIN, round(minutes)))
                     workouts.append(WorkoutDraft(
                         date=d, week_index=w, phase=phase, kind="E",
                         title=f"轻松跑 {minutes:.0f} 分钟",
-                        description="轻松有氧，用于凑周跑量，按体感放松完成。",
+                        description="轻松有氧，按体感放松完成（单次上限 90 分钟，超出部分不硬堆到单日）。",
                         pace_zone="E", distance_km=round(km, 1),
-                        duration_min=round(minutes, 0),
+                        duration_min=minutes,
                         pace_slow_s_km=paces["E"]["slow_s_km"],
                         pace_fast_s_km=paces["E"]["fast_s_km"],
                         segments=build_segments(E_30, easy_min=round(minutes)), is_quality=False))

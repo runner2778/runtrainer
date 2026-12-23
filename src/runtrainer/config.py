@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "RunTrainer"  # 数据目录/凭据服务名保持不变（改名会丢数据）
 APP_TITLE = "SuperTrainer"
-ENGINE_VERSION = "1.4.0"  # 批20：10 位大师理论结晶落地——LT1 术语操作义统一为巡航阈、FM final LR-M M 段前/中/后位置轮换（Canova 调制）、双阈值/恢复等引注纠偏（数值锚与 1.3.0 相同）
+ENGINE_VERSION = "1.4.1"  # 批20：10 位大师理论结晶落地——LT1 术语操作义统一为巡航阈、FM final LR-M M 段前/中/后位置轮换（Canova 调制）、双阈值/恢复等引注纠偏（数值锚与 1.3.0 相同）
 
 def _default_data_dir() -> Path:
     """跨平台数据目录：Windows %APPDATA%\\RunTrainer；macOS ~/Library/Application Support/RunTrainer；
