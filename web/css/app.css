@@ -270,16 +270,28 @@ tbody tr:hover { background: var(--bg-hover); }
 .st-critical { color: var(--st-critical); }
 
 /* 日历 */
-.calendar { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+.calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.calendar > * { min-width: 0; }
 .calendar .dow { text-align: center; color: var(--text-muted); font-size: 12px; padding: 4px 0; }
 .calendar .day {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 6px;
   min-height: 84px;
+  min-width: 0;
+  overflow: hidden;
   padding: 6px;
   position: relative;
   cursor: pointer;
+}
+/* 周日列与其它六列等宽：防止长课名/徽章撑开某一列导致周日列被挤出或错位 */
+.calendar .day .dec-badge {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
 }
 .calendar .day:hover { background: var(--bg-hover); }
 .calendar .day.other { opacity: 0.35; }
@@ -297,6 +309,8 @@ tbody tr:hover { background: var(--bg-hover); }
   text-align: left;
   line-height: 1.35;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 /* 计划按钮两行结构：强度字母芯片 + 课名 / 强度区间带（%VDOT） */
 .calendar .day .wk .wk-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -310,7 +324,7 @@ tbody tr:hover { background: var(--bg-hover); }
   flex: none;
   letter-spacing: 0;
 }
-.calendar .day .wk .wkt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calendar .day .wk .wkt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
 .calendar .day .wk .wks {
   font-size: 9px;
   opacity: 0.85;
